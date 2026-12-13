@@ -51,3 +51,9 @@ add_cpm_program_test(cpm_ddt_load_and_dump "0300 0100.*0100 21 00 00 39 22 15 02
 add_cpm_program_test(cpm_bbcbasic_print "42"
     -m 50000000 -i "PRINT 6*7\\r*BYE\\r" ${CPM_FIXTURES}/bbcbasic/BBCBASIC.COM)
 
+# Scenarios that write files: each runs in a fresh temporary drive folder.
+foreach(scenario asm_load pip_copy stat_files ed_insert bbcbasic_files)
+    add_test(NAME cpm_${scenario}
+             COMMAND bash ${CPM_FIXTURES}/run_scenario.sh $<TARGET_FILE:cpm-run> ${scenario})
+    set_tests_properties(cpm_${scenario} PROPERTIES TIMEOUT 60)
+endforeach()
