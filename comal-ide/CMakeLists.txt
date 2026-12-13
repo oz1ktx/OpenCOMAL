@@ -3,6 +3,11 @@ cmake_minimum_required(VERSION 3.16)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
+# Build position-independent (-fPIE). Without it the executable's address
+# of a library function such as &QTermWidget::sendData is a PLT stub, while
+# libqtermwidget (linked -Bsymbolic-functions) compares against its own
+# address, so pointer-to-member connect() finds no signal and fails silently.
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # ── Qt6 modules ──────────────────────────────────────────────────────
 #   Qt6::Widgets        — QMainWindow, QDockWidget, QMenuBar, QToolBar,
@@ -118,3 +123,35 @@ add_test(
     NAME z80_backend_bdos
     COMMAND test_z80_backend_bdos
 )
+
+# Keys typed into the console terminal reach a running CP/M program.
+find_package(Qt6 REQUIRED COMPONENTS Test)
+add_executable(test_z80_terminal_keyboard
+    tests/test_z80_terminal_keyboard.cpp
+    src/direct_command_panel.cpp
+    src/run_worker.cpp
+    src/language_backend.cpp
+    src/qt_io.cpp
+    include/direct_command_panel.h
+    include/run_worker.h
+    include/qt_io.h
+)
+target_include_directories(test_z80_terminal_keyboard PRIVATE
+    include
+    ${CMAKE_SOURCE_DIR}/libcomal-runtime/include
+)
+target_compile_definitions(test_z80_terminal_keyboard PRIVATE
+    OPENCOMAL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+)
+target_link_libraries(test_z80_terminal_keyboard PRIVATE
+    Qt6::Widgets
+    Qt6::Test
+    qtermwidget6
+    comal-runtime
+    comal-cpm
+    comal-graphics
+)
+add_test(NAME z80_terminal_keyboard COMMAND test_z80_terminal_keyboard)
+set_tests_properties(z80_terminal_keyboard PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    TIMEOUT 60)

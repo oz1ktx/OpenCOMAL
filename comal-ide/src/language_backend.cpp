@@ -60,6 +60,7 @@ BackendRunResult Z80BackendStub::run(const BackendRunContext& ctx)
     request.hasSourceText = ctx.hasSourceText;
     request.consoleInput = ctx.directCommand;
     request.consoleInputProvider = ctx.z80InputProvider;
+    request.consoleInputSource = ctx.z80ConsoleInput;
     request.consoleOutputSink = outputSink;
     request.hostDirectory = ctx.cpmDrivePath;
     request.executionControl = ctx.executionControl;
