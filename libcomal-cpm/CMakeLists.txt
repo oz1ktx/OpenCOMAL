@@ -24,3 +24,30 @@ target_link_libraries(comal-cpm
     PUBLIC Qt6::Core
     PUBLIC Z80
 )
+
+# Command-line runner for CP/M .COM programs (and Z80 sources).
+add_executable(cpm-run tools/cpm_run.cpp)
+target_link_libraries(cpm-run PRIVATE comal-cpm)
+
+# Regression runs of original CP/M binaries in tests/cpm (see its README).
+set(CPM_FIXTURES ${CMAKE_SOURCE_DIR}/tests/cpm)
+function(add_cpm_program_test name pass_regex)
+    add_test(NAME ${name} COMMAND cpm-run ${ARGN})
+    set_tests_properties(${name} PROPERTIES
+        PASS_REGULAR_EXPRESSION "${pass_regex}"
+        FAIL_REGULAR_EXPRESSION "Unsupported BDOS|Internal error|instruction limit"
+        TIMEOUT 30)
+endfunction()
+
+add_cpm_program_test(cpm_dump_file "0000 48 45 4C 4C 4F 20 43 50 2F 4D 0D 0A 53 45 43 4F"
+    -m 5000000 -d ${CPM_FIXTURES} ${CPM_FIXTURES}/cpm22/DUMP.COM test.txt)
+add_cpm_program_test(cpm_dump_no_argument "NO INPUT FILE PRESENT ON DISK"
+    -m 5000000 -d ${CPM_FIXTURES} ${CPM_FIXTURES}/cpm22/DUMP.COM)
+add_cpm_program_test(cpm_submit_missing_file "No 'SUB' File Present"
+    -m 5000000 -d ${CPM_FIXTURES} ${CPM_FIXTURES}/cpm22/SUBMIT.COM X)
+# DDT redirects the BDOS vector to itself; D100 dumps the loaded DUMP.COM.
+add_cpm_program_test(cpm_ddt_load_and_dump "0300 0100.*0100 21 00 00 39 22 15 02 31"
+    -m 5000000 -i "D100,10F\\rG0\\r" -d ${CPM_FIXTURES}/cpm22 ${CPM_FIXTURES}/cpm22/DDT.COM DUMP.COM)
+add_cpm_program_test(cpm_bbcbasic_print "42"
+    -m 50000000 -i "PRINT 6*7\\r*BYE\\r" ${CPM_FIXTURES}/bbcbasic/BBCBASIC.COM)
+

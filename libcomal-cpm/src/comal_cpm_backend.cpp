@@ -30,8 +30,9 @@
 namespace comal::cpm {
 namespace {
 
-constexpr std::size_t kMaxInstructions = 2'000'000;
-constexpr std::uint16_t kBdosCallAddress = 0x0005;
+constexpr std::uint16_t kCommandTailAddress = 0x0080;
+constexpr std::uint16_t kDefaultFcb1Address = 0x005C;
+constexpr std::uint16_t kDefaultFcb2Address = 0x006C;
 #ifdef OPENCOMAL_SJASMPLUS_PATH
 constexpr const char* kSjasmplusPath = OPENCOMAL_SJASMPLUS_PATH;
 #else
@@ -45,6 +46,40 @@ enum class Z80ExitReason {
     BdosTerminate,
     UnsupportedBdos,
     InstructionLimit,
+    InputExhausted,
+    InternalError,
+};
+
+/// Console input built from a pre-supplied string plus an optional
+/// line-based provider (the original RunRequest input model).
+class BufferedConsoleInput final : public IConsoleInput {
+public:
+    BufferedConsoleInput(std::string initial, std::function<std::string()> provider)
+        : buffer_(std::move(initial)), provider_(std::move(provider))
+    {
+    }
+
+    // Only input that has already arrived counts: polling must not block
+    // on the line-based provider.
+    bool keyAvailable() override { return pos_ < buffer_.size(); }
+
+    std::optional<std::uint8_t> readKey() override
+    {
+        if (pos_ >= buffer_.size() && provider_) {
+            buffer_.erase(0, pos_);
+            pos_ = 0;
+            buffer_ += provider_();
+        }
+        if (pos_ >= buffer_.size()) {
+            return std::nullopt;
+        }
+        return static_cast<std::uint8_t>(buffer_[pos_++]);
+    }
+
+private:
+    std::string buffer_;
+    std::size_t pos_{0};
+    std::function<std::string()> provider_;
 };
 
 struct Z80Machine {
@@ -57,22 +92,173 @@ struct Z80Machine {
     Z80* cpu{nullptr};
     Z80ExitReason exitReason{Z80ExitReason::Running};
     std::uint8_t unsupportedBdosFunction{0};
+    std::string internalError;
     std::string consoleOutput;
-    std::string consoleInput;
-    std::size_t consoleInputPos{0};
-    std::function<std::string()> consoleInputProvider;
+    IConsoleInput* consoleInput{nullptr};
     std::function<void(const std::string&)> consoleOutputSink;
+    std::function<void(const BdosTraceEvent&)> bdosTrace;
+    int consoleColumn{0};
     std::filesystem::path hostBaseDir;
     std::unordered_map<std::uint16_t, OpenFileState> openFiles;
     std::uint16_t dmaAddress{Z80ComImage::kDefaultDmaAddress};
     std::uint8_t currentDrive{0};
+    std::chrono::steady_clock::time_point startTime{std::chrono::steady_clock::now()};
 };
 
+void stopMachine(Z80Machine& machine, Z80ExitReason reason)
+{
+    if (machine.exitReason == Z80ExitReason::Running) {
+        machine.exitReason = reason;
+    }
+    if (machine.cpu) {
+        z80_break(machine.cpu);
+    }
+}
+
+/// Raw console output: one byte to the sink, tracking the cursor column
+/// the way the CP/M BDOS does (for TAB expansion and line editing).
 void appendConsoleOutput(Z80Machine& machine, char ch)
 {
     machine.consoleOutput.push_back(ch);
     if (machine.consoleOutputSink) {
         machine.consoleOutputSink(std::string(1, ch));
+    }
+    const auto byte = static_cast<unsigned char>(ch);
+    if (byte == '\r') {
+        machine.consoleColumn = 0;
+    } else if (byte == '\b') {
+        if (machine.consoleColumn > 0) {
+            --machine.consoleColumn;
+        }
+    } else if (byte >= 0x20 && byte != 0x7F) {
+        ++machine.consoleColumn;
+    }
+}
+
+/// BDOS console output (functions 2 and 9): TAB expands to the next multiple of 8.
+void bdosConsoleOut(Z80Machine& machine, std::uint8_t ch)
+{
+    if (ch == '\t') {
+        do {
+            appendConsoleOutput(machine, ' ');
+        } while ((machine.consoleColumn & 7) != 0);
+        return;
+    }
+    appendConsoleOutput(machine, static_cast<char>(ch));
+}
+
+/// Echo a typed character; control characters other than CR/LF/TAB/BS
+/// are shown as ^X, as the CP/M BDOS does.
+void echoInputChar(Z80Machine& machine, std::uint8_t ch)
+{
+    if (ch < 0x20 && ch != '\r' && ch != '\n' && ch != '\t' && ch != '\b') {
+        appendConsoleOutput(machine, '^');
+        appendConsoleOutput(machine, static_cast<char>(ch + '@'));
+        return;
+    }
+    bdosConsoleOut(machine, ch);
+}
+
+/// Blocking key read. When input has ended, stops the machine and
+/// returns std::nullopt; callers just return.
+std::optional<std::uint8_t> readConsoleKey(Z80Machine& machine)
+{
+    if (!machine.consoleInput) {
+        stopMachine(machine, Z80ExitReason::InputExhausted);
+        return std::nullopt;
+    }
+    const std::optional<std::uint8_t> key = machine.consoleInput->readKey();
+    if (!key) {
+        stopMachine(machine, Z80ExitReason::InputExhausted);
+    }
+    return key;
+}
+
+bool consoleKeyAvailable(Z80Machine& machine)
+{
+    return machine.consoleInput && machine.consoleInput->keyAvailable();
+}
+
+std::string toUpperAscii(std::string text)
+{
+    for (char& ch : text) {
+        ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    }
+    return text;
+}
+
+/// Fill one FCB name field from a command-line token, as the CCP does:
+/// optional "d:" drive prefix, 8.3 name, '*' pads the field with '?'.
+void fillFcbFromToken(Z80Machine& machine, std::uint16_t fcbAddr, const std::string& token)
+{
+    auto& mem = machine.memory;
+    mem[fcbAddr] = 0;
+    for (int i = 1; i <= 11; ++i) {
+        mem[(fcbAddr + i) & 0xFFFFu] = ' ';
+    }
+    for (int i = 12; i < 16; ++i) {
+        mem[(fcbAddr + i) & 0xFFFFu] = 0;
+    }
+
+    std::string rest = token;
+    if (rest.size() >= 2 && rest[1] == ':' && rest[0] >= 'A' && rest[0] <= 'P') {
+        mem[fcbAddr] = static_cast<std::uint8_t>(rest[0] - 'A' + 1);
+        rest = rest.substr(2);
+    }
+    // The CCP stops a file name at these delimiters (e.g. PIP's "DEST=SRC").
+    const std::size_t end = rest.find_first_of("=_;<>,");
+    if (end != std::string::npos) {
+        rest = rest.substr(0, end);
+    }
+
+    const std::size_t dot = rest.find('.');
+    const std::string name = rest.substr(0, dot);
+    const std::string ext = dot == std::string::npos ? std::string() : rest.substr(dot + 1);
+    const auto fillField = [&](const std::string& part, int offset, int width) {
+        for (int i = 0; i < width && i < static_cast<int>(part.size()); ++i) {
+            if (part[static_cast<std::size_t>(i)] == '*') {
+                for (int j = i; j < width; ++j) {
+                    mem[(fcbAddr + offset + j) & 0xFFFFu] = '?';
+                }
+                return;
+            }
+            mem[(fcbAddr + offset + i) & 0xFFFFu] = static_cast<std::uint8_t>(part[static_cast<std::size_t>(i)]);
+        }
+    };
+    fillField(name, 1, 8);
+    fillField(ext, 9, 3);
+}
+
+/// Set up what the CCP leaves for a transient program: the command tail at
+/// 0080h (length byte, text starting with a space, upper case) and the
+/// default FCBs at 005Ch and 006Ch, filled from the first two arguments.
+void setupCcpEnvironment(Z80Machine& machine, const std::string& commandTail)
+{
+    std::string tail = toUpperAscii(commandTail);
+    while (!tail.empty() && std::isspace(static_cast<unsigned char>(tail.front()))) {
+        tail.erase(tail.begin());
+    }
+    while (!tail.empty() && std::isspace(static_cast<unsigned char>(tail.back()))) {
+        tail.pop_back();
+    }
+
+    std::istringstream tokens(tail);
+    std::string first;
+    std::string second;
+    tokens >> first >> second;
+    // FCB2 overlaps the second half of FCB1, so fill FCB1 first.
+    fillFcbFromToken(machine, kDefaultFcb1Address, first);
+    fillFcbFromToken(machine, kDefaultFcb2Address, second);
+    machine.memory[kDefaultFcb1Address + 32] = 0;   // current record
+
+    std::string stored = tail.empty() ? std::string() : " " + tail;
+    if (stored.size() > 126) {
+        stored.resize(126);
+    }
+    machine.memory[kCommandTailAddress] = static_cast<std::uint8_t>(stored.size());
+    for (std::size_t i = 0; i < 127; ++i) {
+        machine.memory[kCommandTailAddress + 1 + i] =
+            i < stored.size() ? static_cast<std::uint8_t>(stored[i]) : 0;
     }
 }
 
@@ -231,13 +417,37 @@ std::string parseFcbFileName(const Z80Machine& machine, std::uint16_t fcbAddr)
 
     name = trimRightSpaces(name);
     ext = trimRightSpaces(ext);
-    if (name.empty()) {
+    // An uninitialised FCB (NUL bytes), wildcards or path separators must
+    // never reach the host file system.
+    const auto validChars = [](const std::string& part) {
+        return std::all_of(part.begin(), part.end(), [](char ch) {
+            return ch > ' ' && ch != '?' && ch != '*' && ch != '/' && ch != '\\' && ch != '.' && ch != 0x7F;
+        });
+    };
+    if (name.empty() || !validChars(name) || !validChars(ext)) {
         return std::string();
     }
     if (!ext.empty()) {
         return name + "." + ext;
     }
     return name;
+}
+
+/// Find a host file for an upper-case CP/M name: exact match first, then a
+/// case-insensitive match, so "test.txt" on the host is found as TEST.TXT.
+std::optional<std::filesystem::path> resolveHostFile(const std::filesystem::path& dir, const std::string& cpmName)
+{
+    std::error_code ec;
+    const std::filesystem::path exact = dir / cpmName;
+    if (std::filesystem::is_regular_file(exact, ec)) {
+        return exact;
+    }
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (toUpperAscii(it->path().filename().string()) == cpmName && it->is_regular_file(ec)) {
+            return it->path();
+        }
+    }
+    return std::nullopt;
 }
 
 bool openFcbFile(Z80Machine& machine, std::uint16_t fcbAddr)
@@ -247,8 +457,11 @@ bool openFcbFile(Z80Machine& machine, std::uint16_t fcbAddr)
         return false;
     }
 
-    const std::filesystem::path filePath = machine.hostBaseDir / fileName;
-    std::ifstream input(filePath, std::ios::binary);
+    const std::optional<std::filesystem::path> filePath = resolveHostFile(machine.hostBaseDir, fileName);
+    if (!filePath) {
+        return false;
+    }
+    std::ifstream input(*filePath, std::ios::binary);
     if (!input) {
         return false;
     }
@@ -292,23 +505,218 @@ std::uint8_t sequentialReadFcbFile(Z80Machine& machine, std::uint16_t fcbAddr)
     return 0x00;
 }
 
-std::uint8_t popConsoleInputChar(Z80Machine& machine)
+struct BdosOutcome {
+    /// Set when the function returns a value: 8-bit results go to A and L
+    /// (H = B = 0), 16-bit results to HL (A = L, B = H), as in CP/M 2.2.
+    std::optional<std::uint16_t> result;
+    bool wordResult{false};
+    bool supported{true};
+};
+
+/// BDOS 10: read a console line into the buffer at bufAddr
+/// (byte 0 = capacity, byte 1 = count returned, then the text) with CP/M
+/// line editing: BS/DEL erase, ^U/^X cancel the line, ^E physical new
+/// line, ^C as first key warm boots. The line ends on CR/LF or when full;
+/// only CR is echoed, as in CP/M.
+void bdosReadConsoleBuffer(Z80Machine& machine, std::uint16_t bufAddr)
 {
-    if (machine.consoleInputPos >= machine.consoleInput.size() && machine.consoleInputProvider) {
-        machine.consoleInput += machine.consoleInputProvider();
+    auto& mem = machine.memory;
+    const int capacity = mem[bufAddr];
+    const int startColumn = machine.consoleColumn;
+    const auto at = [&](int i) -> std::uint8_t& { return mem[(bufAddr + 2 + i) & 0xFFFFu]; };
+    // Screen column after echoing the first n typed characters.
+    const auto columnAfter = [&](int n) {
+        int column = startColumn;
+        for (int i = 0; i < n; ++i) {
+            const std::uint8_t ch = at(i);
+            if (ch == '\t') {
+                column = (column | 7) + 1;
+            } else {
+                column += ch < 0x20 ? 2 : 1;
+            }
+        }
+        return column;
+    };
+    const auto eraseTo = [&](int newCount, int count) {
+        for (int width = columnAfter(count) - columnAfter(newCount); width > 0; --width) {
+            appendConsoleOutput(machine, '\b');
+            appendConsoleOutput(machine, ' ');
+            appendConsoleOutput(machine, '\b');
+        }
+    };
+
+    int count = 0;
+    while (count < capacity) {
+        const std::optional<std::uint8_t> key = readConsoleKey(machine);
+        if (!key) {
+            break;
+        }
+        const std::uint8_t ch = *key;
+        if (ch == '\r' || ch == '\n') {
+            break;
+        }
+        if (ch == 0x08 || ch == 0x7F) {
+            if (count > 0) {
+                eraseTo(count - 1, count);
+                --count;
+            }
+        } else if (ch == 0x15 || ch == 0x18) {
+            eraseTo(0, count);
+            count = 0;
+        } else if (ch == 0x05) {
+            appendConsoleOutput(machine, '\r');
+            appendConsoleOutput(machine, '\n');
+        } else if (ch == 0x03 && count == 0) {
+            echoInputChar(machine, ch);
+            stopMachine(machine, Z80ExitReason::WarmBoot);
+            break;
+        } else if (ch == 0x10) {
+            // ^P toggles printer echo; there is no printer.
+        } else {
+            at(count++) = ch;
+            echoInputChar(machine, ch);
+        }
     }
-    if (machine.consoleInputPos < machine.consoleInput.size()) {
-        const unsigned char ch = static_cast<unsigned char>(machine.consoleInput[machine.consoleInputPos]);
-        ++machine.consoleInputPos;
-        return static_cast<std::uint8_t>(ch);
+    mem[(bufAddr + 1) & 0xFFFFu] = static_cast<std::uint8_t>(count);
+    if (machine.exitReason == Z80ExitReason::Running) {
+        appendConsoleOutput(machine, '\r');
     }
-    return static_cast<std::uint8_t>('\r');
 }
 
-void ensureConsoleInput(Z80Machine& machine)
+BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
 {
-    if (machine.consoleInputPos >= machine.consoleInput.size() && machine.consoleInputProvider) {
-        machine.consoleInput += machine.consoleInputProvider();
+    Z80& cpu = *machine.cpu;
+    const std::uint16_t de = Z80_DE(cpu);
+    const std::uint8_t e = Z80_E(cpu);
+    BdosOutcome outcome;
+
+    switch (functionId) {
+    case 0:   // system reset
+        stopMachine(machine, Z80ExitReason::BdosTerminate);
+        break;
+    case 1: { // console input with echo
+        const std::optional<std::uint8_t> key = readConsoleKey(machine);
+        if (key) {
+            echoInputChar(machine, *key);
+            outcome.result = *key;
+        }
+        break;
+    }
+    case 2:   // console output
+        bdosConsoleOut(machine, e);
+        break;
+    case 6:   // direct console I/O
+        if (e == 0xFF) {          // input if available, else 0
+            outcome.result = 0;
+            if (consoleKeyAvailable(machine)) {
+                const std::optional<std::uint8_t> key = readConsoleKey(machine);
+                outcome.result = key.value_or(0);
+            }
+        } else if (e == 0xFE) {   // CP/M 3: status only
+            outcome.result = consoleKeyAvailable(machine) ? 0xFF : 0x00;
+        } else if (e == 0xFD) {   // CP/M 3: blocking input, no echo
+            const std::optional<std::uint8_t> key = readConsoleKey(machine);
+            outcome.result = key.value_or(0);
+        } else {                  // raw output, no TAB expansion
+            appendConsoleOutput(machine, static_cast<char>(e));
+        }
+        break;
+    case 9: { // print string terminated by '$'
+        std::uint16_t addr = de;
+        for (std::size_t i = 0; i < Z80ComImage::kMemorySize && machine.memory[addr] != '$'; ++i) {
+            bdosConsoleOut(machine, machine.memory[addr]);
+            addr = static_cast<std::uint16_t>(addr + 1);
+        }
+        break;
+    }
+    case 10:  // read console buffer
+        bdosReadConsoleBuffer(machine, de);
+        break;
+    case 11:  // console status
+        outcome.result = consoleKeyAvailable(machine) ? 0xFF : 0x00;
+        break;
+    case 12:  // version: CP/M 2.2
+        outcome.result = 0x0022;
+        outcome.wordResult = true;
+        break;
+    case 15:
+        outcome.result = openFcbFile(machine, de) ? 0x00 : 0xFF;
+        break;
+    case 16:
+        outcome.result = closeFcbFile(machine, de) ? 0x00 : 0xFF;
+        break;
+    case 20:
+        outcome.result = sequentialReadFcbFile(machine, de);
+        break;
+    case 25:
+        outcome.result = machine.currentDrive;
+        break;
+    case 26:
+        machine.dmaAddress = de;
+        break;
+    case 45:  // CP/M 3 "set BDOS error mode": errors are always returned, nothing to do
+        break;
+    case 248: { // RunCPM extension: milliseconds since start, HL = low word, DE = high word
+        const auto elapsed = std::chrono::steady_clock::now() - machine.startTime;
+        const auto ms = static_cast<std::uint32_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
+        Z80_DE(cpu) = static_cast<std::uint16_t>(ms >> 16);
+        outcome.result = static_cast<std::uint16_t>(ms & 0xFFFFu);
+        outcome.wordResult = true;
+        break;
+    }
+    default:
+        outcome.supported = false;
+        machine.unsupportedBdosFunction = functionId;
+        stopMachine(machine, Z80ExitReason::UnsupportedBdos);
+        break;
+    }
+    return outcome;
+}
+
+/// Called when the CPU fetches the opcode at the BDOS entry point. The
+/// vector at 0005h is a normal JP to this address, so programs that
+/// redirect 0005h (DDT, resident extensions) still end up here.
+void dispatchBdos(Z80Machine& machine)
+{
+    Z80& cpu = *machine.cpu;
+    const std::uint8_t functionId = Z80_C(cpu);
+    const std::uint16_t de = Z80_DE(cpu);
+    const std::uint16_t sp = Z80_SP(cpu);
+    const std::uint16_t caller = static_cast<std::uint16_t>(
+        machine.memory[sp] | (machine.memory[(sp + 1) & 0xFFFFu] << 8));
+
+    BdosOutcome outcome;
+    // Exceptions must not unwind through the C Z80 core.
+    try {
+        outcome = handleBdos(machine, functionId);
+    } catch (const std::exception& ex) {
+        machine.internalError = ex.what();
+        stopMachine(machine, Z80ExitReason::InternalError);
+    } catch (...) {
+        machine.internalError = "unknown exception";
+        stopMachine(machine, Z80ExitReason::InternalError);
+    }
+
+    if (outcome.result) {
+        const std::uint16_t value = *outcome.result;
+        if (outcome.wordResult) {
+            Z80_HL(cpu) = value;
+            Z80_A(cpu) = static_cast<std::uint8_t>(value & 0xFFu);
+            Z80_B(cpu) = static_cast<std::uint8_t>(value >> 8);
+        } else {
+            Z80_A(cpu) = static_cast<std::uint8_t>(value & 0xFFu);
+            Z80_L(cpu) = Z80_A(cpu);
+            Z80_H(cpu) = 0;
+            Z80_B(cpu) = 0;
+        }
+    }
+
+    if (machine.bdosTrace) {
+        try {
+            machine.bdosTrace(BdosTraceEvent{functionId, de, caller, Z80_HL(cpu), outcome.supported});
+        } catch (...) {
+        }
     }
 }
 
@@ -320,90 +728,12 @@ std::uint8_t z80FetchOpcode(void* context, zuint16 address)
     }
 
     if (address == Z80ComImage::kWarmBootAddress) {
-        machine->exitReason = Z80ExitReason::WarmBoot;
-        if (machine->cpu) {
-            z80_break(machine->cpu);
-        }
+        stopMachine(*machine, Z80ExitReason::WarmBoot);
         return Z80_NOP;
     }
 
-    if (address == kBdosCallAddress) {
-        if (!machine->cpu) {
-            return Z80_RET;
-        }
-
-        const std::uint8_t functionId = Z80_C((*machine->cpu));
-        switch (functionId) {
-        case 0:
-            machine->exitReason = Z80ExitReason::BdosTerminate;
-            z80_break(machine->cpu);
-            break;
-        case 1: {
-            const std::uint8_t ch = popConsoleInputChar(*machine);
-            Z80_A((*machine->cpu)) = ch;
-            appendConsoleOutput(*machine, static_cast<char>(ch));
-            break;
-        }
-        case 2:
-            appendConsoleOutput(*machine, static_cast<char>(Z80_E((*machine->cpu))));
-            break;
-        case 6:
-            if (Z80_E((*machine->cpu)) == 0xFF) {
-                ensureConsoleInput(*machine);
-                if (machine->consoleInputPos < machine->consoleInput.size()) {
-                    Z80_A((*machine->cpu)) = popConsoleInputChar(*machine);
-                } else {
-                    Z80_A((*machine->cpu)) = 0;
-                }
-            } else {
-                appendConsoleOutput(*machine, static_cast<char>(Z80_E((*machine->cpu))));
-                Z80_A((*machine->cpu)) = Z80_E((*machine->cpu));
-            }
-            break;
-        case 9: {
-            std::uint16_t addr = Z80_DE((*machine->cpu));
-            for (std::size_t i = 0; i < Z80ComImage::kMemorySize; ++i) {
-                const std::uint8_t ch = machine->memory[addr];
-                if (ch == '$') {
-                    break;
-                }
-                appendConsoleOutput(*machine, static_cast<char>(ch));
-                addr = static_cast<std::uint16_t>(addr + 1);
-            }
-            break;
-        }
-        case 12:
-            Z80_A((*machine->cpu)) = 0x22;
-            Z80_HL((*machine->cpu)) = 0x0022;
-            break;
-        case 15: {
-            const std::uint16_t fcbAddr = Z80_DE((*machine->cpu));
-            Z80_A((*machine->cpu)) = openFcbFile(*machine, fcbAddr) ? 0x00 : 0xFF;
-            break;
-        }
-        case 16: {
-            const std::uint16_t fcbAddr = Z80_DE((*machine->cpu));
-            Z80_A((*machine->cpu)) = closeFcbFile(*machine, fcbAddr) ? 0x00 : 0xFF;
-            break;
-        }
-        case 20: {
-            const std::uint16_t fcbAddr = Z80_DE((*machine->cpu));
-            Z80_A((*machine->cpu)) = sequentialReadFcbFile(*machine, fcbAddr);
-            break;
-        }
-        case 25:
-            Z80_A((*machine->cpu)) = machine->currentDrive;
-            break;
-        case 26:
-            machine->dmaAddress = Z80_DE((*machine->cpu));
-            break;
-        default:
-            machine->unsupportedBdosFunction = functionId;
-            machine->exitReason = Z80ExitReason::UnsupportedBdos;
-            z80_break(machine->cpu);
-            break;
-        }
-
+    if (address == Z80ComImage::kBdosEntryAddress && machine->cpu) {
+        dispatchBdos(*machine);
         return Z80_RET;
     }
 
@@ -713,13 +1043,32 @@ Z80DebugSnapshot buildZ80DebugSnapshot(const Z80Machine& machine, const Z80Sourc
     return snapshot;
 }
 
-RunResult runZ80ComProgram(const QString& programPath,
-                           const QString& consoleInput,
-                           const std::function<std::string()>& consoleInputProvider,
-                           const std::function<void(const std::string&)>& consoleOutputSink,
-                           const QString& hostDirectory,
-                           const Z80SourceMap* sourceMap,
-                           IExecutionControl* executionControl)
+QString describeExit(const Z80Machine& machine)
+{
+    switch (machine.exitReason) {
+    case Z80ExitReason::Halt:
+        return QStringLiteral("HALT");
+    case Z80ExitReason::WarmBoot:
+        return QStringLiteral("warm boot (jump to 0000h)");
+    case Z80ExitReason::BdosTerminate:
+        return QStringLiteral("BDOS function 0");
+    case Z80ExitReason::UnsupportedBdos:
+        return QStringLiteral("unsupported BDOS function %1").arg(machine.unsupportedBdosFunction);
+    case Z80ExitReason::InstructionLimit:
+        return QStringLiteral("instruction limit");
+    case Z80ExitReason::InputExhausted:
+        return QStringLiteral("console input ended");
+    case Z80ExitReason::InternalError:
+        return QStringLiteral("internal error");
+    case Z80ExitReason::Running:
+        break;
+    }
+    return QStringLiteral("stopped");
+}
+
+RunResult runZ80ComProgram(const RunRequest& request,
+                           const QString& programPath,
+                           const Z80SourceMap* sourceMap)
 {
     RunResult result;
     result.ok = true;
@@ -734,16 +1083,19 @@ RunResult runZ80ComProgram(const QString& programPath,
         return result;
     }
 
+    BufferedConsoleInput bufferedInput(request.consoleInput.toStdString(), request.consoleInputProvider);
+
     Z80Machine machine;
     machine.memory = image.memory;
-    machine.consoleInput = consoleInput.toStdString();
-    machine.consoleInputProvider = consoleInputProvider;
-    machine.consoleOutputSink = consoleOutputSink;
-    if (!hostDirectory.trimmed().isEmpty()) {
-        machine.hostBaseDir = std::filesystem::path(hostDirectory.toStdString());
+    machine.consoleInput = request.consoleInputSource ? request.consoleInputSource : &bufferedInput;
+    machine.consoleOutputSink = request.consoleOutputSink;
+    machine.bdosTrace = request.bdosTrace;
+    if (!request.hostDirectory.trimmed().isEmpty()) {
+        machine.hostBaseDir = std::filesystem::path(request.hostDirectory.toStdString());
     } else {
         machine.hostBaseDir = std::filesystem::path(programPath.toStdString()).parent_path();
     }
+    setupCcpEnvironment(machine, request.commandTail.toStdString());
 
     Z80 cpu{};
     machine.cpu = &cpu;
@@ -760,15 +1112,22 @@ RunResult runZ80ComProgram(const QString& programPath,
     z80_power(&cpu, Z_TRUE);
     z80_instant_reset(&cpu);
     Z80_PC(cpu) = image.entryPoint;
+    // The stack starts above the BDOS, outside the TPA, holding zeros: a
+    // program that ends with RET returns to 0000h (warm boot), as under the CCP.
     Z80_SP(cpu) = 0xFFFE;
 
+    const std::size_t maxInstructions = request.maxInstructions;
+    IExecutionControl* executionControl = request.executionControl;
     std::size_t instructionCount = 0;
-    while (instructionCount < kMaxInstructions && machine.exitReason == Z80ExitReason::Running) {
+    while ((maxInstructions == 0 || instructionCount < maxInstructions)
+           && machine.exitReason == Z80ExitReason::Running) {
         const std::uint16_t programCounter = Z80_PC(cpu);
         const int sourceLine = sourceMap ? sourceMap->lineForAddress(programCounter) : 0;
         if (executionControl) {
             if (executionControl->stopRequested()) {
                 result.finished = true;
+                result.exitDescription = QStringLiteral("stopped by user");
+                result.instructionCount = instructionCount;
                 return result;
             }
             if (executionControl->shouldPause(programCounter, sourceLine)) {
@@ -776,6 +1135,8 @@ RunResult runZ80ComProgram(const QString& programPath,
                 executionControl->waitUntilResumed(programCounter, sourceLine, snapshot);
                 if (executionControl->stopRequested()) {
                     result.finished = true;
+                    result.exitDescription = QStringLiteral("stopped by user");
+                    result.instructionCount = instructionCount;
                     return result;
                 }
                 continue;
@@ -789,31 +1150,34 @@ RunResult runZ80ComProgram(const QString& programPath,
     if (machine.exitReason == Z80ExitReason::Running) {
         machine.exitReason = Z80ExitReason::InstructionLimit;
     }
-
-    if (machine.exitReason == Z80ExitReason::UnsupportedBdos) {
-        result.ok = false;
-        result.finished = false;
-        std::ostringstream msg;
-        msg << "Unsupported BDOS function "
-            << static_cast<int>(machine.unsupportedBdosFunction)
-            << " requested via CALL 0005h.";
-        result.errorMessage = QString::fromStdString(msg.str());
-        return result;
-    }
-
-    if (machine.exitReason == Z80ExitReason::InstructionLimit) {
-        result.ok = false;
-        result.finished = false;
-        std::ostringstream msg;
-        msg << "Z80 execution stopped after reaching instruction limit (" << kMaxInstructions << ").";
-        result.errorMessage = QString::fromStdString(msg.str());
-        return result;
-    }
-
-    if (!machine.consoleOutput.empty() && !consoleOutputSink) {
+    result.exitDescription = describeExit(machine);
+    result.instructionCount = instructionCount;
+    if (!machine.consoleOutput.empty() && !request.consoleOutputSink) {
         result.z80RuntimeOutput = QString::fromStdString(machine.consoleOutput);
     }
 
+    switch (machine.exitReason) {
+    case Z80ExitReason::UnsupportedBdos:
+        result.ok = false;
+        result.finished = false;
+        result.errorMessage = QStringLiteral("Unsupported BDOS function %1 requested via CALL 0005h.")
+                                  .arg(machine.unsupportedBdosFunction);
+        break;
+    case Z80ExitReason::InstructionLimit:
+        result.ok = false;
+        result.finished = false;
+        result.errorMessage = QStringLiteral("Z80 execution stopped after reaching instruction limit (%1).")
+                                  .arg(maxInstructions);
+        break;
+    case Z80ExitReason::InternalError:
+        result.ok = false;
+        result.finished = false;
+        result.errorMessage = QStringLiteral("Internal error in CP/M emulation: %1")
+                                  .arg(QString::fromStdString(machine.internalError));
+        break;
+    default:
+        break;
+    }
     return result;
 }
 
@@ -884,9 +1248,7 @@ RunResult Z80CpmBackend::run(const RunRequest& request) const
 {
     const QString lowerPath = request.programPath.toLower();
     if (lowerPath.endsWith(".com")) {
-        return runZ80ComProgram(
-            request.programPath, request.consoleInput, request.consoleInputProvider,
-            request.consoleOutputSink, request.hostDirectory, nullptr, request.executionControl);
+        return runZ80ComProgram(request, request.programPath, nullptr);
     }
 
     if (lowerPath.endsWith(".asm") || lowerPath.endsWith(".z80") || lowerPath.endsWith(".s")) {
@@ -982,10 +1344,7 @@ RunResult Z80CpmBackend::run(const RunRequest& request) const
 
         const std::optional<Z80SourceMap> sourceMap = loadZ80SourceMap(
             finalListingPath, request.programPath, request.hasSourceText ? request.sourceText : QString());
-        RunResult execResult = runZ80ComProgram(
-            finalOutputPath, request.consoleInput, request.consoleInputProvider,
-            request.consoleOutputSink, request.hostDirectory, sourceMap ? &*sourceMap : nullptr,
-            request.executionControl);
+        RunResult execResult = runZ80ComProgram(request, finalOutputPath, sourceMap ? &*sourceMap : nullptr);
         execResult.assemblyAttempted = true;
         execResult.assemblyOk = true;
         execResult.assemblyOutputPath = finalOutputPath;

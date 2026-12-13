@@ -47,6 +47,9 @@ add_test(
 )
 
 # Install built executables so CPack can produce DEB/RPM packages
+install(TARGETS cpm-run
+  RUNTIME DESTINATION bin
+)
 install(TARGETS comal-run
   RUNTIME DESTINATION bin
 )

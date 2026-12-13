@@ -54,11 +54,21 @@ BackendRunResult Z80BackendStub::run(const BackendRunContext& ctx)
             sink(QString::fromStdString(text));
         };
     }
-    const comal::cpm::RunResult cpmResult = backend.run(
-        comal::cpm::RunRequest{ctx.programPath, ctx.source, ctx.hasSourceText, ctx.directCommand,
-                               ctx.z80InputProvider,
-                               outputSink,
-                               ctx.cpmDrivePath, ctx.executionControl});
+    comal::cpm::RunRequest request;
+    request.programPath = ctx.programPath;
+    request.sourceText = ctx.source;
+    request.hasSourceText = ctx.hasSourceText;
+    request.consoleInput = ctx.directCommand;
+    request.consoleInputProvider = ctx.z80InputProvider;
+    request.consoleOutputSink = outputSink;
+    request.hostDirectory = ctx.cpmDrivePath;
+    request.executionControl = ctx.executionControl;
+    // In the IDE the Stop button ends runaway programs; only headless
+    // callers (tests) keep the default instruction limit.
+    if (ctx.executionControl) {
+        request.maxInstructions = 0;
+    }
+    const comal::cpm::RunResult cpmResult = backend.run(request);
 
     BackendRunResult result;
     result.ok = cpmResult.ok;
