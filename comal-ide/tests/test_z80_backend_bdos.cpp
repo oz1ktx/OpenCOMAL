@@ -623,6 +623,226 @@ void test_bdos_sequential_read_reports_eof(const std::filesystem::path& dir)
     PASS();
 }
 
+// ── CP/M environment tests that drive comal::cpm::Z80CpmBackend directly ──
+
+comal::cpm::RunResult runCom(const std::filesystem::path& comPath,
+                             const std::vector<unsigned char>& program,
+                             const std::string& input = std::string(),
+                             const std::string& commandTail = std::string())
+{
+    if (!writeComFile(comPath, program)) {
+        comal::cpm::RunResult failed;
+        failed.ok = false;
+        failed.errorMessage = "failed to write test fixture";
+        return failed;
+    }
+    comal::cpm::RunRequest request;
+    request.programPath = QString::fromStdString(comPath.string());
+    request.consoleInput = QString::fromStdString(input);
+    request.commandTail = QString::fromStdString(commandTail);
+    return comal::cpm::Z80CpmBackend().run(request);
+}
+
+void test_bdos_reached_through_redirected_vector(const std::filesystem::path& dir)
+{
+    TEST(bdos_reached_through_redirected_vector);
+
+    // Like DDT: point the BDOS vector at our own trampoline, which then
+    // jumps to the real BDOS entry read from the original vector.
+    std::vector<unsigned char> program = {
+        0x2A, 0x06, 0x00,       // LD HL,(0006h)    original BDOS entry
+        0x22, 0x34, 0x01,       // LD (0134h),HL    patch the trampoline's JP
+        0x21, 0x30, 0x01,       // LD HL,0130h
+        0x22, 0x06, 0x00,       // LD (0006h),HL    redirect CALL 0005h
+        0x0E, 0x02,             // LD C,2
+        0x1E, 0x58,             // LD E,'X'
+        0xCD, 0x05, 0x00,       // CALL 0005h       goes via the trampoline
+        0x0E, 0x00,             // LD C,0
+        0xCD, 0x05, 0x00,       // CALL 0005h
+        0x76,                   // HALT
+    };
+    program.resize(0x30, 0x76);
+    const std::vector<unsigned char> trampoline = {
+        0x1E, 0x54,             // 0130: LD E,'T'
+        0x00,                   // 0132: NOP
+        0xC3, 0x00, 0x00,       // 0133: JP xxxx (patched with the BDOS entry)
+    };
+    program.insert(program.end(), trampoline.begin(), trampoline.end());
+
+    const auto result = runCom(dir / "redirect.com", program);
+    ASSERT_TRUE(result.ok, "run with redirected BDOS vector failed: " + result.errorMessage.toStdString());
+    ASSERT_TRUE(result.z80RuntimeOutput.toStdString() == "T",
+                "expected the trampoline to run before BDOS, got '" + result.z80RuntimeOutput.toStdString() + "'");
+    PASS();
+}
+
+void test_command_tail_and_default_fcbs(const std::filesystem::path& dir)
+{
+    TEST(command_tail_and_default_fcbs);
+
+    const std::vector<unsigned char> program = {
+        0x3E, '$',              // LD A,'$'
+        0x32, 0x68, 0x00,       // LD (0068h),A     terminate FCB1 name
+        0x0E, 0x09,             // LD C,9
+        0x11, 0x5D, 0x00,       // LD DE,005Dh
+        0xCD, 0x05, 0x00,       // CALL 0005h
+        0x3E, '$',              // LD A,'$'
+        0x32, 0x78, 0x00,       // LD (0078h),A     terminate FCB2 name
+        0x3A, 0x6C, 0x00,       // LD A,(006Ch)     FCB2 drive
+        0xC6, '0',              // ADD A,'0'
+        0x5F,                   // LD E,A
+        0x0E, 0x02,             // LD C,2
+        0xCD, 0x05, 0x00,       // CALL 0005h
+        0x0E, 0x09,             // LD C,9
+        0x11, 0x6D, 0x00,       // LD DE,006Dh
+        0xCD, 0x05, 0x00,       // CALL 0005h
+        0x3A, 0x80, 0x00,       // LD A,(0080h)     tail length
+        0x6F,                   // LD L,A
+        0x26, 0x00,             // LD H,0
+        0x11, 0x81, 0x00,       // LD DE,0081h
+        0x19,                   // ADD HL,DE
+        0x36, '$',              // LD (HL),'$'
+        0x0E, 0x09,             // LD C,9
+        0xCD, 0x05, 0x00,       // CALL 0005h       DE is still 0081h
+        0x0E, 0x00,             // LD C,0
+        0xCD, 0x05, 0x00,       // CALL 0005h
+    };
+
+    const auto result = runCom(dir / "tail.com", program, {}, "foo.txt b:bar*.c");
+    ASSERT_TRUE(result.ok, "command tail run failed: " + result.errorMessage.toStdString());
+    const std::string expected = "FOO     TXT" "2" "BAR?????C  " " FOO.TXT B:BAR*.C";
+    ASSERT_TRUE(result.z80RuntimeOutput.toStdString() == expected,
+                "unexpected FCB/tail contents: '" + result.z80RuntimeOutput.toStdString() + "'");
+
+    // Without arguments the FCBs hold blanks, not NUL bytes, and the tail is empty.
+    const auto empty = runCom(dir / "tail.com", program);
+    ASSERT_TRUE(empty.ok, "empty command tail run failed");
+    ASSERT_TRUE(empty.z80RuntimeOutput.toStdString() == std::string(11, ' ') + "0" + std::string(11, ' '),
+                "unexpected blank FCB contents: '" + empty.z80RuntimeOutput.toStdString() + "'");
+    PASS();
+}
+
+void test_read_console_buffer_line_editing(const std::filesystem::path& dir)
+{
+    TEST(read_console_buffer_line_editing);
+
+    const std::vector<unsigned char> program = {
+        0x3E, 0x0A,             // LD A,10
+        0x32, 0x00, 0x02,       // LD (0200h),A     buffer capacity
+        0x0E, 0x0A,             // LD C,10
+        0x11, 0x00, 0x02,       // LD DE,0200h
+        0xCD, 0x05, 0x00,       // CALL 0005h
+        0x3A, 0x01, 0x02,       // LD A,(0201h)     count
+        0x6F,                   // LD L,A
+        0x26, 0x00,             // LD H,0
+        0x11, 0x02, 0x02,       // LD DE,0202h
+        0x19,                   // ADD HL,DE
+        0x36, '$',              // LD (HL),'$'
+        0x0E, 0x09,             // LD C,9
+        0xCD, 0x05, 0x00,       // CALL 0005h
+        0x0E, 0x00,             // LD C,0
+        0xCD, 0x05, 0x00,       // CALL 0005h
+    };
+
+    // "AB", backspace, "C", ^U (cancel line), then "XYZ" and Return.
+    const auto result = runCom(dir / "readbuf.com", program, "AB\x08" "C\x15XYZ\r");
+    ASSERT_TRUE(result.ok, "read console buffer run failed: " + result.errorMessage.toStdString());
+    const std::string output = result.z80RuntimeOutput.toStdString();
+    ASSERT_TRUE(output.size() >= 7 && output.compare(output.size() - 7, 7, "XYZ\rXYZ") == 0,
+                "expected edited line XYZ, got '" + output + "'");
+    PASS();
+}
+
+void test_console_status_returns_in_a_and_l(const std::filesystem::path& dir)
+{
+    TEST(console_status_returns_in_a_and_l);
+
+    const std::vector<unsigned char> program = {
+        0x0E, 0x0B,             // LD C,11          console status
+        0xCD, 0x05, 0x00,       // CALL 0005h
+        0x7D,                   // LD A,L           result must also be in L
+        0xFE, 0xFF,             // CP 0FFh
+        0x1E, 'N',              // LD E,'N'
+        0x20, 0x02,             // JR NZ,+2
+        0x1E, 'Y',              // LD E,'Y'
+        0x0E, 0x02,             // LD C,2
+        0xCD, 0x05, 0x00,       // CALL 0005h
+        0x0E, 0x00,             // LD C,0
+        0xCD, 0x05, 0x00,       // CALL 0005h
+    };
+
+    const auto waiting = runCom(dir / "status.com", program, "K");
+    ASSERT_TRUE(waiting.ok && waiting.z80RuntimeOutput.toStdString() == "Y",
+                "expected status FFh in L with a key waiting");
+    const auto idle = runCom(dir / "status.com", program);
+    ASSERT_TRUE(idle.ok && idle.z80RuntimeOutput.toStdString() == "N",
+                "expected status 00h with no key waiting");
+    PASS();
+}
+
+void test_open_rejects_blank_fcb_and_ignores_case(const std::filesystem::path& dir)
+{
+    TEST(open_rejects_blank_fcb_and_ignores_case);
+
+    const std::filesystem::path driveDir = dir / "case_drive";
+    std::filesystem::create_directories(driveDir);
+    ASSERT_TRUE(writeTextFile(driveDir / "lower.txt", "x"), "failed to write lower.txt");
+
+    std::vector<unsigned char> program = {
+        0x11, 0x00, 0x02,       // LD DE,0200h      all-zero FCB (used to crash)
+        0x0E, 0x0F,             // LD C,15
+        0xCD, 0x05, 0x00,       // CALL 0005h
+        0x3C,                   // INC A            FFh -> 0
+        0xC6, '0',              // ADD A,'0'
+        0x5F,                   // LD E,A
+        0x0E, 0x02,             // LD C,2
+        0xCD, 0x05, 0x00,       // CALL 0005h
+        0x11, 0x30, 0x01,       // LD DE,0130h      FCB for LOWER.TXT
+        0x0E, 0x0F,             // LD C,15
+        0xCD, 0x05, 0x00,       // CALL 0005h
+        0x3C,                   // INC A            00h -> 1
+        0xC6, '0',              // ADD A,'0'
+        0x5F,                   // LD E,A
+        0x0E, 0x02,             // LD C,2
+        0xCD, 0x05, 0x00,       // CALL 0005h
+        0x0E, 0x00,             // LD C,0
+        0xCD, 0x05, 0x00,       // CALL 0005h
+    };
+    program.resize(0x30, 0x76);
+    const std::string fcb = std::string(1, '\0') + "LOWER   TXT";
+    program.insert(program.end(), fcb.begin(), fcb.end());
+    program.resize(program.size() + 24, 0);
+
+    const std::filesystem::path comPath = dir / "open_case.com";
+    ASSERT_TRUE(writeComFile(comPath, program), "failed to write open_case.com");
+    comal::cpm::RunRequest request;
+    request.programPath = QString::fromStdString(comPath.string());
+    request.hostDirectory = QString::fromStdString(driveDir.string());
+    const auto result = comal::cpm::Z80CpmBackend().run(request);
+    ASSERT_TRUE(result.ok, "open test run failed: " + result.errorMessage.toStdString());
+    ASSERT_TRUE(result.z80RuntimeOutput.toStdString() == "01",
+                "expected blank FCB open to fail and lower.txt to open, got '" +
+                    result.z80RuntimeOutput.toStdString() + "'");
+    PASS();
+}
+
+void test_run_ends_when_console_input_runs_out(const std::filesystem::path& dir)
+{
+    TEST(run_ends_when_console_input_runs_out);
+
+    const std::vector<unsigned char> program = {
+        0x0E, 0x01,             // LD C,1
+        0xCD, 0x05, 0x00,       // CALL 0005h
+        0x18, 0xF9,             // JR -7 (read forever)
+    };
+    const auto result = runCom(dir / "read_forever.com", program, "AB");
+    ASSERT_TRUE(result.ok, "expected a clean end when input runs out: " + result.errorMessage.toStdString());
+    ASSERT_TRUE(result.exitDescription == "console input ended",
+                "unexpected exit: " + result.exitDescription.toStdString());
+    ASSERT_TRUE(result.z80RuntimeOutput.toStdString() == "AB", "expected echoed AB");
+    PASS();
+}
+
 } // namespace
 
 int main()
@@ -643,6 +863,12 @@ int main()
     test_bdos_file_and_misc_functions(tmpDir);
     test_bdos_uses_mapped_drive_folder(tmpDir);
     test_bdos_sequential_read_reports_eof(tmpDir);
+    test_bdos_reached_through_redirected_vector(tmpDir);
+    test_command_tail_and_default_fcbs(tmpDir);
+    test_read_console_buffer_line_editing(tmpDir);
+    test_console_status_returns_in_a_and_l(tmpDir);
+    test_open_rejects_blank_fcb_and_ignores_case(tmpDir);
+    test_run_ends_when_console_input_runs_out(tmpDir);
 
     std::cout << "Passed: " << gPassed << " Failed: " << gFailed << "\n";
     return gFailed == 0 ? 0 : 1;
