@@ -530,6 +530,12 @@ void MainWindow::createPanels()
     connect(directCommand_, &DirectCommandPanel::lineEntered,
             this, &MainWindow::onDirectCommand);
 
+    // Keys typed in the console terminal while a Z80 program runs
+    connect(directCommand_, &DirectCommandPanel::programKeys, this, [this](const QByteArray &keys) {
+        if (worker_ && worker_->isRunning())
+            worker_->provideZ80Keys(keys);
+    });
+
     // GraphicsPanel clear request → clear the persistent scene too
     connect(graphics_, &GraphicsPanel::clearRequested, this, [this]() {
         persistentScene_->clear();
@@ -621,11 +627,11 @@ void MainWindow::connectRunWorker()
             directCommand_, &DirectCommandPanel::appendOutput,
             Qt::QueuedConnection);
 
-    connect(worker_, &RunWorker::z80InputRequested, this, [this](const QString &prompt) {
+    // A Z80 program is blocked on a key: make sure the console can be typed into.
+    connect(worker_, &RunWorker::z80InputRequested, this, [this]() {
         directCommandDock_->show();
         directCommandDock_->raise();
-        directCommand_->showInputMarker(prompt);
-        directCommand_->setInputEnabled(true);
+        directCommand_->focusTerminal();
     }, Qt::QueuedConnection);
 
     // Graphics scene changed — re-render the graphics panel
@@ -702,6 +708,7 @@ void MainWindow::onRun()
 
     stateLabel_->setText(tr("Running"));
     updateRunActionVisual(true);
+    beginProgramConsole(codeEditor_->currentLanguage());
     worker_->start();
 }
 
@@ -715,6 +722,23 @@ void MainWindow::onStop()
     }
 }
 
+void MainWindow::beginProgramConsole(LanguageId language)
+{
+    // Z80 programs read the keyboard key by key from the terminal (CP/M
+    // console); COMAL keeps the line-based input field.
+    if (language != LanguageId::Z80Assembly)
+        return;
+    directCommandDock_->show();
+    directCommandDock_->raise();
+    directCommand_->setProgramKeyboard(true);
+}
+
+void MainWindow::endProgramConsole()
+{
+    if (directCommand_->isProgramKeyboard())
+        directCommand_->setProgramKeyboard(false);
+}
+
 void MainWindow::onRunFinished()
 {
     const bool completedDirectCommand = lastActionWasDirectCommand_;
@@ -722,6 +746,7 @@ void MainWindow::onRunFinished()
     stateLabel_->setText(tr("Ready"));
     updateRunActionVisual(false);
     directCommand_->setInputEnabled(false);
+    endProgramConsole();
     codeEditor_->clearExecutionHighlight();
 
     if (completedDirectCommand)
@@ -738,6 +763,7 @@ void MainWindow::onRunError(const QString &message, int lineNumber)
     stateLabel_->setText(tr("Error"));
     updateRunActionVisual(false);
     directCommand_->setInputEnabled(false);
+    endProgramConsole();
 
     codeEditor_->clearExecutionHighlight();
     if (lineNumber > 0)
@@ -759,13 +785,10 @@ void MainWindow::onDirectCommand(const QString &command)
     // If a program is running and waiting for input, feed it
     if (worker_ && worker_->isRunning()) {
         if (directCommand_->isInputForProgram()) {
+            // COMAL INPUT; Z80 programs read keys from the terminal instead.
             directCommand_->echoInput(command);
             directCommand_->setInputEnabled(false);
-            if (codeEditor_->currentLanguage() == LanguageId::Z80Assembly) {
-                worker_->provideZ80Input(command);
-            } else {
-                worker_->io()->provideInput(command);
-            }
+            worker_->io()->provideInput(command);
         }
         return;
     }
@@ -868,6 +891,7 @@ void MainWindow::startSingleStepRun(const QString &title)
 
     stateLabel_->setText(tr("Stepping"));
     updateRunActionVisual(true);
+    beginProgramConsole(codeEditor_->currentLanguage());
     worker_->start();
 }
 
