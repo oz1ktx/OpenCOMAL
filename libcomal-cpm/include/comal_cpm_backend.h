@@ -96,6 +96,8 @@ struct BdosTraceEvent {
     std::uint16_t callerAddress{0};   ///< Return address on the Z80 stack.
     std::uint16_t result{0};          ///< HL on return.
     bool supported{true};
+    /// For FCB functions, the FCB as it was on entry: drive, name, ex/s2/cr, random record.
+    std::string detail;
 };
 
 struct RunRequest {

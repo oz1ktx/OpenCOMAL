@@ -12,19 +12,24 @@ They are test fixtures and are not shipped with OpenCOMAL.
 
 ## Status
 
-Run them with `build/libcomal-cpm/cpm-run` (`-t` traces BDOS calls). Programs marked ✅ have a `cpm_*` CTest.
+Run them with `build/libcomal-cpm/cpm-run` (`-t` traces BDOS calls, with FCB contents). Each ✅ has a CTest:
+`cpm_*` in `libcomal-cpm/CMakeLists.txt`. The ones that write files run through `run_scenario.sh` in a temporary folder.
 
-| Program | Try it with | Status | Still missing |
-|---|---|---|---|
-| `DUMP.COM` | `-d tests/cpm DUMP.COM TEST.TXT` | ✅ works | — |
-| `SUBMIT.COM` | `X` | ✅ reports the missing `.SUB` file | needs file writing (`$$$.SUB`) to do real work |
-| `DDT.COM` | `DUMP.COM`, input `D100,10F` | ✅ loads, dumps, `G0` exits | `L` (disassemble), `A` and the rest are untested |
-| `BBCBASIC.COM` | interactive | ✅ runs statements interactively | file commands (`SAVE`, `LOAD`, `*DIR`) need the functions below |
-| `LOAD.COM` | `DUMP` (needs `DUMP.HEX` from ASM) | runs, but the input file can't exist yet | 22 make, 21 write, 19 delete |
-| `ASM.COM` | `-d tests/cpm/cpm22 ASM.COM DUMP` (assembles `DUMP.ASM`) | stops at BDOS 19 | 19 delete, 22 make, 21 write; 14 select disk |
-| `ED.COM` | `TEST.TXT` | stops at BDOS 14 | 14, 19, 22, 21, 23 rename |
-| `PIP.COM` | `COPY.TXT=TEST.TXT` | stops at BDOS 32 | 32 user code, 14, 17/18 search, 19, 22, 21, 36 |
-| `STAT.COM` | no tail, then `TEST.TXT` | stops at BDOS 24 / 31 | 24 login vector, 29 R/O vector, 31 DPB, 27 alloc vector, 17/18 |
-| `ZEXDOC.COM` | `-m 0` (minutes) | all groups reached so far pass | nothing; it's just long |
+| Program | Try it with | Status |
+|---|---|---|
+| `DUMP.COM` | `DUMP TEST.TXT` | ✅ hex dump; no argument reports the missing file |
+| `SUBMIT.COM` | `SUBMIT X` | ✅ reports the missing `.SUB` file (there is no CCP to run the `$$$.SUB` it makes) |
+| `DDT.COM` | `DDT DUMP.COM`, then `D100,10F`, `G0` | ✅ loads, dumps and exits |
+| `ASM.COM` + `LOAD.COM` | `ASM HELLO`, `LOAD HELLO`, `HELLO` | ✅ assembles `HELLO.ASM` into `.HEX`/`.PRN`, loads it into `HELLO.COM`, which runs |
+| `PIP.COM` | `PIP COPY.TXT=TEST.TXT`, `PIP B:=*.TXT` | ✅ copies, including wildcards and drive B: |
+| `STAT.COM` | `STAT`, `STAT *.*`, `STAT DSK:` | ✅ free space, file list with sizes, drive characteristics |
+| `ED.COM` | `ED EDIT.TXT` | ✅ edits; writes `EDIT.$$$`, keeps `EDIT.BAK` |
+| `BBCBASIC.COM` | interactive | ✅ statements, `SAVE`/`LOAD`, `*DIR` |
+| `ZEXDOC.COM` | `-m 0` (takes minutes) | every group reached so far passes |
 
-None of these call the BIOS directly. There is no BIOS jump table yet (the word at `0001h` points to `0000h`), and commercial programs will need one.
+Notes:
+- `cpm22/DUMP.ASM` is damaged on the original distribution disk: part of its variable area was overwritten with
+  `E5` filler bytes. ASM reports the undefined labels (`U`) exactly as real CP/M would. `HELLO.ASM` is a clean source for the ASM test.
+- CP/M files are whole 128-byte records, so copies of `TEST.TXT` (26 bytes) come out as 128 bytes padded with `^Z`.
+- Drives: A: is the drive folder. B: to P: are subfolders named `B` to `P` inside it, when they exist.
+- None of these programs call the BIOS directly. There is no BIOS jump table yet (the word at `0001h` points to `0000h`), and commercial programs will need one.

@@ -353,9 +353,10 @@ int main(int argc, char** argv)
     };
     if (trace) {
         request.bdosTrace = [](const BdosTraceEvent& ev) {
-            std::fprintf(stderr, "\n[bdos %3d %-24s DE=%04X from %04X -> HL=%04X%s]\n",
+            std::fprintf(stderr, "\n[bdos %3d %-24s DE=%04X from %04X -> HL=%04X%s%s%s]\n",
                          ev.function, bdosName(ev.function), ev.de, ev.callerAddress, ev.result,
-                         ev.supported ? "" : "  UNSUPPORTED");
+                         ev.supported ? "" : "  UNSUPPORTED", ev.detail.empty() ? "" : "  ",
+                         ev.detail.c_str());
         };
     }
 

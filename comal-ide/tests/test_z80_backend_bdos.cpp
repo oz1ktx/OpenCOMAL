@@ -843,6 +843,124 @@ void test_run_ends_when_console_input_runs_out(const std::filesystem::path& dir)
     PASS();
 }
 
+// Assemble Z80 source with sjasmplus and run it with the given drive folder.
+comal::cpm::RunResult runAsm(const std::filesystem::path& asmPath,
+                             const std::string& source,
+                             const std::filesystem::path& driveDir)
+{
+    if (!writeTextFile(asmPath, source)) {
+        comal::cpm::RunResult failed;
+        failed.ok = false;
+        failed.errorMessage = "failed to write assembly fixture";
+        return failed;
+    }
+    comal::cpm::RunRequest request;
+    request.programPath = QString::fromStdString(asmPath.string());
+    request.hostDirectory = QString::fromStdString(driveDir.string());
+    return comal::cpm::Z80CpmBackend().run(request);
+}
+
+void test_bdos_file_write_search_rename_delete(const std::filesystem::path& dir)
+{
+    TEST(bdos_file_write_search_rename_delete);
+
+    const std::filesystem::path driveDir = dir / "fs_drive";
+    std::error_code ec;
+    std::filesystem::remove_all(driveDir, ec);
+    std::filesystem::create_directories(driveDir, ec);
+    ASSERT_TRUE(writeTextFile(driveDir / "keep.txt", "x"), "failed to write keep.txt");
+
+    // Prints: file size in records, first byte of random record 1, the
+    // name found by search, then open/delete results as '1' (ok) / '0' (failed).
+    const std::string source = R"(
+    ORG $0100
+bdos    equ 5
+    ; make NEW.DAT and write records 0 ('A') and 1 ('B') sequentially
+    ld de,fcb : ld c,22 : call bdos
+    ld a,'A' : call fill : ld de,fcb : ld c,21 : call bdos
+    ld a,'B' : call fill : ld de,fcb : ld c,21 : call bdos
+    ; random write of record 5 ('C'), leaving a gap
+    ld hl,5 : ld (fcb+33),hl : xor a : ld (fcb+35),a
+    ld a,'C' : call fill : ld de,fcb : ld c,34 : call bdos
+    ld de,fcb : ld c,16 : call bdos
+    ; compute file size -> 6 records
+    ld de,fcb : ld c,35 : call bdos
+    ld a,(fcb+33) : add a,'0' : call putc
+    ; open, random read of record 1 -> 'B'
+    xor a : ld (fcb+12),a : ld (fcb+32),a
+    ld de,fcb : ld c,15 : call bdos
+    ld hl,1 : ld (fcb+33),hl
+    ld de,fcb : ld c,33 : call bdos
+    ld a,(buf) : call putc
+    ; search for *.DAT: the entry lands at the start of the DMA buffer
+    ld de,pattern : ld c,17 : call bdos
+    ld hl,buf+1 : ld b,8
+name:   ld a,(hl) : push hl : push bc : call putc : pop bc : pop hl : inc hl : djnz name
+    ld de,pattern : ld c,18 : call bdos     ; no second match -> FFh -> '0'
+    call result
+    ; rename NEW.DAT -> OLD.DAT, then open OLD.DAT
+    ld de,renfcb : ld c,23 : call bdos : call result
+    ld de,oldfcb : ld c,15 : call bdos : call result
+    ; delete OLD.DAT, then opening it fails
+    ld de,oldfcb : ld c,19 : call bdos : call result
+    ld de,oldfcb : ld c,15 : call bdos : call result
+    ld c,0 : call bdos
+
+result: inc a : add a,'0'                   ; 00h -> '1', FFh -> '0'
+putc:   ld e,a : ld c,2 : jp bdos
+fill:   ld hl,buf : ld b,128
+fill1:  ld (hl),a : inc hl : djnz fill1
+        ld de,buf : ld c,26 : jp bdos
+
+fcb:     db 0,"NEW     DAT" : ds 24,0
+pattern: db 0,"????????DAT" : ds 24,0
+renfcb:  db 0,"NEW     DAT",0,0,0,0, 0,"OLD     DAT" : ds 8,0
+oldfcb:  db 0,"OLD     DAT" : ds 24,0
+buf:     ds 128
+)";
+
+    const auto result = runAsm(dir / "filetest.asm", source, driveDir);
+    ASSERT_TRUE(result.ok, "file test run failed: " + result.errorMessage.toStdString() + " " +
+                               result.assemblyConsoleOutput.toStdString());
+    const std::string output = result.z80RuntimeOutput.toStdString();
+    ASSERT_TRUE(output == "6BNEW     01110",
+                "unexpected file test output: '" + output + "'");
+    ASSERT_TRUE(!std::filesystem::exists(driveDir / "NEW.DAT") && !std::filesystem::exists(driveDir / "OLD.DAT"),
+                "expected NEW.DAT/OLD.DAT to be gone after rename and delete");
+    ASSERT_TRUE(std::filesystem::exists(driveDir / "keep.txt"), "unrelated file must not be touched");
+    PASS();
+}
+
+void test_bdos_disk_information(const std::filesystem::path& dir)
+{
+    TEST(bdos_disk_information);
+
+    const std::filesystem::path driveDir = dir / "disk_drive";
+    std::error_code ec;
+    std::filesystem::remove_all(driveDir, ec);
+    std::filesystem::create_directories(driveDir / "b", ec);   // lower-case folder is drive B:
+
+    // Prints the login vector (drives A and B -> 3), the select result for
+    // B: and for P: (no folder), and the DPB's block shift factor (4).
+    const std::string source = R"(
+    ORG $0100
+bdos    equ 5
+    ld c,24 : call bdos : ld a,l : add a,'0' : call putc
+    ld e,1 : ld c,14 : call bdos : inc a : add a,'0' : call putc
+    ld e,15 : ld c,14 : call bdos : inc a : add a,'0' : call putc
+    ld c,25 : call bdos : add a,'A' : call putc     ; still on B:
+    ld c,31 : call bdos : inc hl : inc hl : ld a,(hl) : add a,'0' : call putc
+    ld c,0 : call bdos
+putc:   ld e,a : ld c,2 : jp bdos
+)";
+
+    const auto result = runAsm(dir / "disktest.asm", source, driveDir);
+    ASSERT_TRUE(result.ok, "disk test run failed: " + result.errorMessage.toStdString());
+    ASSERT_TRUE(result.z80RuntimeOutput.toStdString() == "310B4",
+                "unexpected disk test output: '" + result.z80RuntimeOutput.toStdString() + "'");
+    PASS();
+}
+
 } // namespace
 
 int main()
@@ -869,6 +987,8 @@ int main()
     test_console_status_returns_in_a_and_l(tmpDir);
     test_open_rejects_blank_fcb_and_ignores_case(tmpDir);
     test_run_ends_when_console_input_runs_out(tmpDir);
+    test_bdos_file_write_search_rename_delete(tmpDir);
+    test_bdos_disk_information(tmpDir);
 
     std::cout << "Passed: " << gPassed << " Failed: " << gFailed << "\n";
     return gFailed == 0 ? 0 : 1;

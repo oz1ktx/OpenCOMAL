@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -83,11 +84,6 @@ private:
 };
 
 struct Z80Machine {
-    struct OpenFileState {
-        std::vector<std::uint8_t> data;
-        std::size_t nextRecord{0};
-    };
-
     std::array<std::uint8_t, Z80ComImage::kMemorySize> memory{};
     Z80* cpu{nullptr};
     Z80ExitReason exitReason{Z80ExitReason::Running};
@@ -99,9 +95,11 @@ struct Z80Machine {
     std::function<void(const BdosTraceEvent&)> bdosTrace;
     int consoleColumn{0};
     std::filesystem::path hostBaseDir;
-    std::unordered_map<std::uint16_t, OpenFileState> openFiles;
     std::uint16_t dmaAddress{Z80ComImage::kDefaultDmaAddress};
     std::uint8_t currentDrive{0};
+    std::uint8_t currentUser{0};
+    std::vector<std::array<std::uint8_t, 32>> searchResults;   // BDOS 17/18
+    std::size_t searchIndex{0};
     std::chrono::steady_clock::time_point startTime{std::chrono::steady_clock::now()};
 };
 
@@ -383,6 +381,42 @@ std::optional<Z80SourceMap> loadZ80SourceMap(const QString& listingPath,
     return sourceMap;
 }
 
+// ── CP/M file system on host folders ─────────────────────────────────
+//
+// Drive A: is the host drive folder; B: to P: are subfolders named B to P
+// inside it, when they exist. Every FCB operation works on the host file
+// named in the FCB, at the record given by the FCB's own position fields
+// (s2, ex, cr, or r0-r2 for random access). No per-FCB state is kept, so
+// programs may copy, move or never close FCBs, as CP/M programs do.
+
+constexpr std::size_t kRecordSize = 128;
+constexpr std::uint32_t kRecordsPerExtent = 128;   // 16K logical extents
+constexpr int kFcbEx = 12;
+constexpr int kFcbS2 = 14;
+constexpr int kFcbRc = 15;
+constexpr int kFcbAllocation = 16;
+constexpr int kFcbCr = 32;
+constexpr int kFcbR0 = 33;
+
+// Disk parameters reported through BDOS 31/27, kept just above the BDOS
+// entry (outside the TPA): 2K blocks, 4096 blocks (8 MB), 1024 directory entries.
+constexpr std::uint16_t kDpbAddress = Z80ComImage::kBdosEntryAddress + 0x10;
+constexpr std::uint16_t kAllocVectorAddress = Z80ComImage::kBdosEntryAddress + 0x100;
+constexpr std::uint32_t kBlockSize = 2048;
+constexpr std::uint32_t kDiskBlocks = 4096;
+constexpr std::uint32_t kDirectoryEntries = 1024;
+constexpr std::uint32_t kDirectoryBlocks = kDirectoryEntries * 32 / kBlockSize;
+
+std::uint8_t& mem(Z80Machine& machine, std::uint32_t address)
+{
+    return machine.memory[address & 0xFFFFu];
+}
+
+std::uint8_t mem(const Z80Machine& machine, std::uint32_t address)
+{
+    return machine.memory[address & 0xFFFFu];
+}
+
 std::string trimRightSpaces(const std::string& s)
 {
     std::size_t end = s.size();
@@ -392,45 +426,74 @@ std::string trimRightSpaces(const std::string& s)
     return s.substr(0, end);
 }
 
-std::string parseFcbFileName(const Z80Machine& machine, std::uint16_t fcbAddr)
+bool isCpmNameChar(char ch)
 {
-    std::string name;
-    name.reserve(12);
+    return ch > ' ' && ch < 0x7F && std::strchr("?*/\\.<>,;:=[]|\"", ch) == nullptr;
+}
 
-    for (std::size_t i = 1; i <= 8; ++i) {
-        char ch = static_cast<char>(machine.memory[(fcbAddr + i) & 0xFFFFu] & 0x7F);
-        if (ch >= 'a' && ch <= 'z') {
-            ch = static_cast<char>(ch - ('a' - 'A'));
-        }
-        name.push_back(ch);
+/// The 11-byte name field at addr (8 name + 3 type), upper case, attribute bits stripped.
+std::string fcbNameField(const Z80Machine& machine, std::uint32_t addr)
+{
+    std::string field(11, ' ');
+    for (int i = 0; i < 11; ++i) {
+        field[static_cast<std::size_t>(i)] = static_cast<char>(
+            std::toupper(mem(machine, addr + static_cast<std::uint32_t>(i)) & 0x7F));
     }
+    return field;
+}
 
-    std::string ext;
-    ext.reserve(3);
-    for (std::size_t i = 9; i <= 11; ++i) {
-        char ch = static_cast<char>(machine.memory[(fcbAddr + i) & 0xFFFFu] & 0x7F);
-        if (ch >= 'a' && ch <= 'z') {
-            ch = static_cast<char>(ch - ('a' - 'A'));
-        }
-        ext.push_back(ch);
-    }
-
-    name = trimRightSpaces(name);
-    ext = trimRightSpaces(ext);
-    // An uninitialised FCB (NUL bytes), wildcards or path separators must
-    // never reach the host file system.
-    const auto validChars = [](const std::string& part) {
-        return std::all_of(part.begin(), part.end(), [](char ch) {
-            return ch > ' ' && ch != '?' && ch != '*' && ch != '/' && ch != '\\' && ch != '.' && ch != 0x7F;
-        });
-    };
-    if (name.empty() || !validChars(name) || !validChars(ext)) {
+/// Host file name for the FCB name field at fcbAddr + 1, or "" when it is
+/// not a plain 8.3 name (blank/uninitialised FCB, wildcards, bad characters).
+std::string parseFcbFileName(const Z80Machine& machine, std::uint32_t fcbAddr)
+{
+    const std::string field = fcbNameField(machine, fcbAddr + 1);
+    const std::string name = trimRightSpaces(field.substr(0, 8));
+    const std::string ext = trimRightSpaces(field.substr(8, 3));
+    const auto valid = [](const std::string& part) { return std::all_of(part.begin(), part.end(), isCpmNameChar); };
+    if (name.empty() || !valid(name) || !valid(ext)) {
         return std::string();
     }
-    if (!ext.empty()) {
-        return name + "." + ext;
+    return ext.empty() ? name : name + "." + ext;
+}
+
+/// The CP/M name field for a host file name, if it is a valid 8.3 name.
+std::optional<std::string> hostNameToField(const std::string& hostName)
+{
+    const std::string upper = toUpperAscii(hostName);
+    const std::size_t dot = upper.find('.');
+    const std::string name = upper.substr(0, dot);
+    const std::string ext = dot == std::string::npos ? std::string() : upper.substr(dot + 1);
+    const auto valid = [](const std::string& part) { return std::all_of(part.begin(), part.end(), isCpmNameChar); };
+    if (name.empty() || name.size() > 8 || ext.size() > 3 || !valid(name) || !valid(ext)) {
+        return std::nullopt;
     }
-    return name;
+    std::string field = name + std::string(8 - name.size(), ' ') + ext + std::string(3 - ext.size(), ' ');
+    return field;
+}
+
+/// Host folder for drive 0..15 (A..P).
+std::optional<std::filesystem::path> driveDirectory(const Z80Machine& machine, int drive)
+{
+    if (drive == 0) {
+        return machine.hostBaseDir;
+    }
+    if (drive < 0 || drive > 15) {
+        return std::nullopt;
+    }
+    const std::string letter(1, static_cast<char>('A' + drive));
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(machine.hostBaseDir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (toUpperAscii(it->path().filename().string()) == letter && it->is_directory(ec)) {
+            return it->path();
+        }
+    }
+    return std::nullopt;
+}
+
+int fcbDrive(const Z80Machine& machine, std::uint16_t fcbAddr)
+{
+    const std::uint8_t dr = mem(machine, fcbAddr);
+    return (dr == 0 || dr == '?') ? machine.currentDrive : (dr & 0x1F) - 1;
 }
 
 /// Find a host file for an upper-case CP/M name: exact match first, then a
@@ -450,59 +513,415 @@ std::optional<std::filesystem::path> resolveHostFile(const std::filesystem::path
     return std::nullopt;
 }
 
-bool openFcbFile(Z80Machine& machine, std::uint16_t fcbAddr)
+/// The existing host file named in the FCB.
+std::optional<std::filesystem::path> fcbHostFile(const Z80Machine& machine, std::uint16_t fcbAddr)
 {
-    const std::string fileName = parseFcbFileName(machine, fcbAddr);
-    if (fileName.empty()) {
-        return false;
+    const std::string name = parseFcbFileName(machine, fcbAddr);
+    const std::optional<std::filesystem::path> dir = driveDirectory(machine, fcbDrive(machine, fcbAddr));
+    if (name.empty() || !dir) {
+        return std::nullopt;
     }
+    return resolveHostFile(*dir, name);
+}
 
-    const std::optional<std::filesystem::path> filePath = resolveHostFile(machine.hostBaseDir, fileName);
-    if (!filePath) {
-        return false;
+/// Where the file named in the FCB is, or would be created (upper-case name).
+std::optional<std::filesystem::path> fcbHostPathForWriting(const Z80Machine& machine, std::uint16_t fcbAddr)
+{
+    if (auto existing = fcbHostFile(machine, fcbAddr)) {
+        return existing;
     }
-    std::ifstream input(*filePath, std::ios::binary);
-    if (!input) {
-        return false;
+    const std::string name = parseFcbFileName(machine, fcbAddr);
+    const std::optional<std::filesystem::path> dir = driveDirectory(machine, fcbDrive(machine, fcbAddr));
+    if (name.empty() || !dir) {
+        return std::nullopt;
     }
+    return *dir / name;
+}
 
-    Z80Machine::OpenFileState state;
-    state.data.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
-    state.nextRecord = machine.memory[(fcbAddr + 32) & 0xFFFFu];
-    machine.openFiles[fcbAddr] = std::move(state);
+std::uint32_t fileRecordCount(const std::filesystem::path& path)
+{
+    std::error_code ec;
+    const std::uintmax_t size = std::filesystem::file_size(path, ec);
+    return ec ? 0 : static_cast<std::uint32_t>((size + kRecordSize - 1) / kRecordSize);
+}
+
+std::uint8_t recordsInExtent(std::uint32_t extent, std::uint32_t totalRecords)
+{
+    const std::uint32_t start = extent * kRecordsPerExtent;
+    return totalRecords <= start ? 0 : static_cast<std::uint8_t>(std::min(kRecordsPerExtent, totalRecords - start));
+}
+
+/// Allocation map (d0-d15) for an extent: 16-bit block numbers, one per 2K
+/// used. Programs only count the non-zero entries.
+void fillAllocation(Z80Machine& machine, std::uint32_t addr, std::uint32_t extent, std::uint8_t records)
+{
+    const std::uint32_t blocks = (static_cast<std::uint32_t>(records) * kRecordSize + kBlockSize - 1) / kBlockSize;
+    for (std::uint32_t i = 0; i < 8; ++i) {
+        const std::uint32_t block = i < blocks ? kDirectoryBlocks + (extent * 8 + i) % (kDiskBlocks - kDirectoryBlocks) : 0;
+        mem(machine, addr + i * 2) = static_cast<std::uint8_t>(block & 0xFF);
+        mem(machine, addr + i * 2 + 1) = static_cast<std::uint8_t>(block >> 8);
+    }
+}
+
+/// Record number given by the FCB's sequential position (s2, ex, cr).
+std::uint32_t fcbSequentialRecord(const Z80Machine& machine, std::uint16_t fcbAddr)
+{
+    return (mem(machine, fcbAddr + kFcbS2) & 0x3Fu) * 4096u
+         + (mem(machine, fcbAddr + kFcbEx) & 0x1Fu) * kRecordsPerExtent
+         + mem(machine, fcbAddr + kFcbCr);
+}
+
+/// Point the FCB's sequential position at a record, with rc for that extent.
+void setFcbSequentialRecord(Z80Machine& machine, std::uint16_t fcbAddr, std::uint32_t record, std::uint32_t totalRecords)
+{
+    const std::uint32_t extent = record / kRecordsPerExtent;
+    mem(machine, fcbAddr + kFcbS2) = static_cast<std::uint8_t>((extent >> 5) & 0x3F);
+    mem(machine, fcbAddr + kFcbEx) = static_cast<std::uint8_t>(extent & 0x1F);
+    mem(machine, fcbAddr + kFcbCr) = static_cast<std::uint8_t>(record % kRecordsPerExtent);
+    mem(machine, fcbAddr + kFcbRc) = recordsInExtent(extent, totalRecords);
+}
+
+std::uint32_t fcbRandomRecord(const Z80Machine& machine, std::uint16_t fcbAddr)
+{
+    return mem(machine, fcbAddr + kFcbR0) | (mem(machine, fcbAddr + kFcbR0 + 1) << 8)
+         | (static_cast<std::uint32_t>(mem(machine, fcbAddr + kFcbR0 + 2)) << 16);
+}
+
+void setFcbRandomRecord(Z80Machine& machine, std::uint16_t fcbAddr, std::uint32_t record)
+{
+    mem(machine, fcbAddr + kFcbR0) = static_cast<std::uint8_t>(record & 0xFF);
+    mem(machine, fcbAddr + kFcbR0 + 1) = static_cast<std::uint8_t>((record >> 8) & 0xFF);
+    mem(machine, fcbAddr + kFcbR0 + 2) = static_cast<std::uint8_t>((record >> 16) & 0xFF);
+}
+
+/// Read one record into the DMA buffer; a short last record is padded with ^Z.
+bool readRecordToDma(Z80Machine& machine, const std::filesystem::path& path, std::uint32_t record)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        return false;
+    }
+    std::array<char, kRecordSize> buffer{};
+    in.seekg(static_cast<std::streamoff>(record) * static_cast<std::streamoff>(kRecordSize));
+    in.read(buffer.data(), static_cast<std::streamsize>(kRecordSize));
+    const std::streamsize got = in.gcount();
+    if (got <= 0) {
+        return false;
+    }
+    for (std::size_t i = 0; i < kRecordSize; ++i) {
+        mem(machine, machine.dmaAddress + static_cast<std::uint32_t>(i)) =
+            static_cast<std::streamsize>(i) < got ? static_cast<std::uint8_t>(buffer[i]) : 0x1A;
+    }
     return true;
 }
 
-bool closeFcbFile(Z80Machine& machine, std::uint16_t fcbAddr)
+/// Write the DMA buffer as one record, extending the file (gaps read as zeros).
+bool writeRecordFromDma(const Z80Machine& machine, const std::filesystem::path& path, std::uint32_t record)
 {
-    return machine.openFiles.erase(fcbAddr) > 0;
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) {
+        std::ofstream create(path, std::ios::binary);
+        if (!create) {
+            return false;
+        }
+    }
+    std::fstream out(path, std::ios::binary | std::ios::in | std::ios::out);
+    if (!out) {
+        return false;
+    }
+    std::array<char, kRecordSize> buffer{};
+    for (std::size_t i = 0; i < kRecordSize; ++i) {
+        buffer[i] = static_cast<char>(mem(machine, machine.dmaAddress + static_cast<std::uint32_t>(i)));
+    }
+    out.seekp(static_cast<std::streamoff>(record) * static_cast<std::streamoff>(kRecordSize));
+    out.write(buffer.data(), static_cast<std::streamsize>(kRecordSize));
+    out.flush();
+    return static_cast<bool>(out);
 }
 
-std::uint8_t sequentialReadFcbFile(Z80Machine& machine, std::uint16_t fcbAddr)
+struct DirectoryMatch {
+    std::string field;               // 11-byte CP/M name
+    std::filesystem::path path;
+    std::uint32_t records{0};
+};
+
+/// Host files on the FCB's drive whose names match the FCB name field ('?' = any character).
+std::vector<DirectoryMatch> matchDirectory(const Z80Machine& machine, std::uint16_t fcbAddr)
 {
-    auto it = machine.openFiles.find(fcbAddr);
-    if (it == machine.openFiles.end()) {
+    std::vector<DirectoryMatch> matches;
+    const std::optional<std::filesystem::path> dir = driveDirectory(machine, fcbDrive(machine, fcbAddr));
+    if (!dir) {
+        return matches;
+    }
+    const std::string pattern = mem(machine, fcbAddr) == '?' ? std::string(11, '?') : fcbNameField(machine, fcbAddr + 1);
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(*dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (!it->is_regular_file(ec)) {
+            continue;
+        }
+        const std::optional<std::string> field = hostNameToField(it->path().filename().string());
+        if (!field) {
+            continue;
+        }
+        bool match = true;
+        for (std::size_t i = 0; i < 11 && match; ++i) {
+            match = pattern[i] == '?' || pattern[i] == (*field)[i];
+        }
+        if (match) {
+            matches.push_back({*field, it->path(), fileRecordCount(it->path())});
+        }
+    }
+    std::sort(matches.begin(), matches.end(), [](const DirectoryMatch& a, const DirectoryMatch& b) {
+        return a.field != b.field ? a.field < b.field : a.path < b.path;
+    });
+    // "foo.txt" and "FOO.TXT" are the same CP/M file: keep one.
+    matches.erase(std::unique(matches.begin(), matches.end(),
+                              [](const DirectoryMatch& a, const DirectoryMatch& b) { return a.field == b.field; }),
+                  matches.end());
+    return matches;
+}
+
+// ── BDOS file functions ──
+
+std::uint8_t bdosOpenFile(Z80Machine& machine, std::uint16_t fcbAddr)
+{
+    const std::vector<DirectoryMatch> matches = matchDirectory(machine, fcbAddr);
+    if (matches.empty()) {
         return 0xFF;
     }
+    const DirectoryMatch& file = matches.front();
+    const std::uint32_t extent = (mem(machine, fcbAddr + kFcbS2) & 0x3Fu) * 32u + (mem(machine, fcbAddr + kFcbEx) & 0x1Fu);
+    if (extent > 0 && extent * kRecordsPerExtent >= file.records) {
+        return 0xFF;   // that extent does not exist
+    }
+    for (std::size_t i = 0; i < 11; ++i) {   // a wildcard open names the file found
+        mem(machine, fcbAddr + 1 + static_cast<std::uint32_t>(i)) = static_cast<std::uint8_t>(file.field[i]);
+    }
+    const std::uint8_t records = recordsInExtent(extent, file.records);
+    mem(machine, fcbAddr + kFcbRc) = records;
+    fillAllocation(machine, fcbAddr + kFcbAllocation, extent, records);
+    return 0x00;
+}
 
-    constexpr std::size_t kRecordSize = 128;
-    const std::size_t offset = it->second.nextRecord * kRecordSize;
-    if (offset >= it->second.data.size()) {
+std::uint8_t bdosCloseFile(Z80Machine& machine, std::uint16_t fcbAddr)
+{
+    return fcbHostFile(machine, fcbAddr) ? 0x00 : 0xFF;
+}
+
+/// One 32-byte directory entry per file extent, as BDOS 17/18 return them.
+void collectSearchResults(Z80Machine& machine, std::uint16_t fcbAddr)
+{
+    machine.searchResults.clear();
+    machine.searchIndex = 0;
+    const bool allExtents = mem(machine, fcbAddr) == '?' || mem(machine, fcbAddr + kFcbEx) == '?';
+    const std::uint32_t wantedExtent =
+        (mem(machine, fcbAddr + kFcbS2) & 0x3Fu) * 32u + (mem(machine, fcbAddr + kFcbEx) & 0x1Fu);
+
+    for (const DirectoryMatch& file : matchDirectory(machine, fcbAddr)) {
+        const std::uint32_t extents = std::max<std::uint32_t>(1, (file.records + kRecordsPerExtent - 1) / kRecordsPerExtent);
+        for (std::uint32_t extent = 0; extent < extents; ++extent) {
+            if (!allExtents && extent != wantedExtent) {
+                continue;
+            }
+            std::array<std::uint8_t, 32> entry{};
+            entry[0] = machine.currentUser;
+            for (std::size_t i = 0; i < 11; ++i) {
+                entry[1 + i] = static_cast<std::uint8_t>(file.field[i]);
+            }
+            entry[12] = static_cast<std::uint8_t>(extent & 0x1F);
+            entry[14] = static_cast<std::uint8_t>((extent >> 5) & 0x3F);
+            const std::uint8_t records = recordsInExtent(extent, file.records);
+            entry[15] = records;
+            const std::uint32_t blocks = (static_cast<std::uint32_t>(records) * kRecordSize + kBlockSize - 1) / kBlockSize;
+            for (std::uint32_t i = 0; i < blocks && i < 8; ++i) {
+                const std::uint32_t block = kDirectoryBlocks + (extent * 8 + i) % (kDiskBlocks - kDirectoryBlocks);
+                entry[16 + i * 2] = static_cast<std::uint8_t>(block & 0xFF);
+                entry[17 + i * 2] = static_cast<std::uint8_t>(block >> 8);
+            }
+            machine.searchResults.push_back(entry);
+        }
+    }
+}
+
+/// BDOS 18: the next entry goes to the start of the DMA buffer; A = 0 (its
+/// index in the buffer), or FFh when there are no more.
+std::uint8_t bdosSearchNext(Z80Machine& machine)
+{
+    if (machine.searchIndex >= machine.searchResults.size()) {
+        return 0xFF;
+    }
+    const std::array<std::uint8_t, 32>& entry = machine.searchResults[machine.searchIndex++];
+    for (std::size_t i = 0; i < kRecordSize; ++i) {
+        mem(machine, machine.dmaAddress + static_cast<std::uint32_t>(i)) = i < entry.size() ? entry[i] : 0xE5;
+    }
+    return 0x00;
+}
+
+std::uint8_t bdosDeleteFile(Z80Machine& machine, std::uint16_t fcbAddr)
+{
+    bool deleted = false;
+    for (const DirectoryMatch& file : matchDirectory(machine, fcbAddr)) {
+        std::error_code ec;
+        deleted = std::filesystem::remove(file.path, ec) || deleted;
+    }
+    return deleted ? 0x00 : 0xFF;
+}
+
+std::uint8_t bdosReadSequential(Z80Machine& machine, std::uint16_t fcbAddr)
+{
+    const std::optional<std::filesystem::path> path = fcbHostFile(machine, fcbAddr);
+    if (!path) {
         return 0x01;
     }
-
-    for (std::size_t i = 0; i < kRecordSize; ++i) {
-        machine.memory[(machine.dmaAddress + static_cast<std::uint16_t>(i)) & 0xFFFFu] = 0x1A;
+    const std::uint32_t total = fileRecordCount(*path);
+    const std::uint32_t record = fcbSequentialRecord(machine, fcbAddr);
+    if (record >= total || !readRecordToDma(machine, *path, record)) {
+        return 0x01;   // end of file
     }
-    const std::size_t available = std::min(kRecordSize, it->second.data.size() - offset);
-    for (std::size_t i = 0; i < available; ++i) {
-        machine.memory[(machine.dmaAddress + static_cast<std::uint16_t>(i)) & 0xFFFFu] =
-            it->second.data[offset + i];
-    }
-
-    ++it->second.nextRecord;
-    machine.memory[(fcbAddr + 32) & 0xFFFFu] = static_cast<std::uint8_t>(it->second.nextRecord & 0xFFu);
+    setFcbSequentialRecord(machine, fcbAddr, record + 1, total);
     return 0x00;
+}
+
+std::uint8_t bdosWriteSequential(Z80Machine& machine, std::uint16_t fcbAddr)
+{
+    const std::optional<std::filesystem::path> path = fcbHostPathForWriting(machine, fcbAddr);
+    const std::uint32_t record = fcbSequentialRecord(machine, fcbAddr);
+    if (!path || !writeRecordFromDma(machine, *path, record)) {
+        return 0x02;   // "disk full": the host refused the write
+    }
+    setFcbSequentialRecord(machine, fcbAddr, record + 1, std::max(fileRecordCount(*path), record + 1));
+    return 0x00;
+}
+
+std::uint8_t bdosMakeFile(Z80Machine& machine, std::uint16_t fcbAddr)
+{
+    const std::optional<std::filesystem::path> path = fcbHostPathForWriting(machine, fcbAddr);
+    if (!path) {
+        return 0xFF;
+    }
+    const bool firstExtent = (mem(machine, fcbAddr + kFcbEx) & 0x1F) == 0 && (mem(machine, fcbAddr + kFcbS2) & 0x3F) == 0;
+    std::error_code ec;
+    if (firstExtent || !std::filesystem::exists(*path, ec)) {
+        std::ofstream create(*path, std::ios::binary | std::ios::trunc);
+        if (!create) {
+            return 0xFF;
+        }
+    }
+    mem(machine, fcbAddr + kFcbRc) = 0;
+    for (std::uint32_t i = 0; i < 16; ++i) {
+        mem(machine, fcbAddr + kFcbAllocation + i) = 0;
+    }
+    return 0x00;
+}
+
+/// BDOS 23: old name at fcb+1, new name at fcb+17.
+std::uint8_t bdosRenameFile(Z80Machine& machine, std::uint16_t fcbAddr)
+{
+    const std::optional<std::filesystem::path> from = fcbHostFile(machine, fcbAddr);
+    const std::string newName = parseFcbFileName(machine, fcbAddr + 16);
+    if (!from || newName.empty()) {
+        return 0xFF;
+    }
+    std::error_code ec;
+    if (const auto existing = resolveHostFile(from->parent_path(), newName); existing && *existing != *from) {
+        std::filesystem::remove(*existing, ec);
+    }
+    std::filesystem::rename(*from, from->parent_path() / newName, ec);
+    return ec ? 0xFF : 0x00;
+}
+
+std::uint8_t bdosReadRandom(Z80Machine& machine, std::uint16_t fcbAddr)
+{
+    const std::uint32_t record = fcbRandomRecord(machine, fcbAddr);
+    if (record > 0xFFFF) {
+        return 0x06;   // seek past end of disk
+    }
+    const std::optional<std::filesystem::path> path = fcbHostFile(machine, fcbAddr);
+    if (!path) {
+        return 0x01;
+    }
+    const std::uint32_t total = fileRecordCount(*path);
+    if (record >= total || !readRecordToDma(machine, *path, record)) {
+        return 0x01;   // reading unwritten data
+    }
+    // Random access sets the sequential position to the record, without advancing.
+    setFcbSequentialRecord(machine, fcbAddr, record, total);
+    return 0x00;
+}
+
+std::uint8_t bdosWriteRandom(Z80Machine& machine, std::uint16_t fcbAddr)
+{
+    const std::uint32_t record = fcbRandomRecord(machine, fcbAddr);
+    if (record > 0xFFFF) {
+        return 0x06;
+    }
+    const std::optional<std::filesystem::path> path = fcbHostPathForWriting(machine, fcbAddr);
+    if (!path || !writeRecordFromDma(machine, *path, record)) {
+        return 0x02;
+    }
+    setFcbSequentialRecord(machine, fcbAddr, record, std::max(fileRecordCount(*path), record + 1));
+    return 0x00;
+}
+
+std::uint8_t bdosComputeFileSize(Z80Machine& machine, std::uint16_t fcbAddr)
+{
+    const std::optional<std::filesystem::path> path = fcbHostFile(machine, fcbAddr);
+    setFcbRandomRecord(machine, fcbAddr, path ? fileRecordCount(*path) : 0);
+    return path ? 0x00 : 0xFF;
+}
+
+// ── BDOS disk functions ──
+
+std::uint16_t bdosLoginVector(const Z80Machine& machine)
+{
+    std::uint16_t vector = 0;
+    for (int drive = 0; drive < 16; ++drive) {
+        if (driveDirectory(machine, drive)) {
+            vector = static_cast<std::uint16_t>(vector | (1u << drive));
+        }
+    }
+    return vector;
+}
+
+std::uint16_t bdosDiskParameterBlock(Z80Machine& machine)
+{
+    const auto putWord = [&](std::uint32_t addr, std::uint32_t value) {
+        mem(machine, addr) = static_cast<std::uint8_t>(value & 0xFF);
+        mem(machine, addr + 1) = static_cast<std::uint8_t>((value >> 8) & 0xFF);
+    };
+    putWord(kDpbAddress + 0, 128);                    // SPT: 128-byte records per track
+    mem(machine, kDpbAddress + 2) = 4;                // BSH: 2K blocks
+    mem(machine, kDpbAddress + 3) = 15;               // BLM
+    mem(machine, kDpbAddress + 4) = 0;                // EXM: one 16K extent per directory entry
+    putWord(kDpbAddress + 5, kDiskBlocks - 1);        // DSM
+    putWord(kDpbAddress + 7, kDirectoryEntries - 1);  // DRM
+    mem(machine, kDpbAddress + 9) = 0xFF;             // AL0/AL1: 16 directory blocks
+    mem(machine, kDpbAddress + 10) = 0xFF;
+    putWord(kDpbAddress + 11, 0);                     // CKS: fixed disk
+    putWord(kDpbAddress + 13, 0);                     // OFF: no reserved tracks
+    return kDpbAddress;
+}
+
+/// BDOS 27: allocation bit map (bit set = block used) for the current drive,
+/// derived from the host file sizes.
+std::uint16_t bdosAllocationVector(Z80Machine& machine)
+{
+    std::uint32_t used = kDirectoryBlocks;
+    if (const auto dir = driveDirectory(machine, machine.currentDrive)) {
+        std::error_code ec;
+        for (std::filesystem::directory_iterator it(*dir, ec), end; !ec && it != end; it.increment(ec)) {
+            if (it->is_regular_file(ec) && hostNameToField(it->path().filename().string())) {
+                used += static_cast<std::uint32_t>((it->file_size(ec) + kBlockSize - 1) / kBlockSize);
+            }
+        }
+    }
+    used = std::min(used, kDiskBlocks);
+    for (std::uint32_t block = 0; block < kDiskBlocks; ++block) {
+        std::uint8_t& byte = mem(machine, kAllocVectorAddress + block / 8);
+        const std::uint8_t bit = static_cast<std::uint8_t>(0x80u >> (block % 8));
+        byte = static_cast<std::uint8_t>(block < used ? (byte | bit) : (byte & ~bit));
+    }
+    return kAllocVectorAddress;
 }
 
 struct BdosOutcome {
@@ -605,6 +1024,12 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
     case 2:   // console output
         bdosConsoleOut(machine, e);
         break;
+    case 3:   // reader input: no reader attached, report end of file
+        outcome.result = 0x1A;
+        break;
+    case 4:   // punch output: no punch attached
+    case 5:   // list output: no printer attached
+        break;
     case 6:   // direct console I/O
         if (e == 0xFF) {          // input if available, else 0
             outcome.result = 0;
@@ -620,6 +1045,12 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
         } else {                  // raw output, no TAB expansion
             appendConsoleOutput(machine, static_cast<char>(e));
         }
+        break;
+    case 7:   // get IOBYTE (kept at 0003h)
+        outcome.result = machine.memory[0x0003];
+        break;
+    case 8:   // set IOBYTE
+        machine.memory[0x0003] = e;
         break;
     case 9: { // print string terminated by '$'
         std::uint16_t addr = de;
@@ -639,20 +1070,97 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
         outcome.result = 0x0022;
         outcome.wordResult = true;
         break;
+    case 13:  // reset disk system
+        machine.currentDrive = 0;
+        machine.dmaAddress = Z80ComImage::kDefaultDmaAddress;
+        outcome.result = 0x00;
+        break;
+    case 14:  // select disk (FFh if the drive has no host folder)
+        if (driveDirectory(machine, e)) {
+            machine.currentDrive = e;
+            outcome.result = 0x00;
+        } else {
+            outcome.result = 0xFF;
+        }
+        break;
     case 15:
-        outcome.result = openFcbFile(machine, de) ? 0x00 : 0xFF;
+        outcome.result = bdosOpenFile(machine, de);
         break;
     case 16:
-        outcome.result = closeFcbFile(machine, de) ? 0x00 : 0xFF;
+        outcome.result = bdosCloseFile(machine, de);
+        break;
+    case 17:  // search first
+        collectSearchResults(machine, de);
+        outcome.result = bdosSearchNext(machine);
+        break;
+    case 18:  // search next
+        outcome.result = bdosSearchNext(machine);
+        break;
+    case 19:
+        outcome.result = bdosDeleteFile(machine, de);
         break;
     case 20:
-        outcome.result = sequentialReadFcbFile(machine, de);
+        outcome.result = bdosReadSequential(machine, de);
+        break;
+    case 21:
+        outcome.result = bdosWriteSequential(machine, de);
+        break;
+    case 22:
+        outcome.result = bdosMakeFile(machine, de);
+        break;
+    case 23:
+        outcome.result = bdosRenameFile(machine, de);
+        break;
+    case 24:  // login vector: drives that have a host folder
+        outcome.result = bdosLoginVector(machine);
+        outcome.wordResult = true;
         break;
     case 25:
         outcome.result = machine.currentDrive;
         break;
     case 26:
         machine.dmaAddress = de;
+        break;
+    case 27:
+        outcome.result = bdosAllocationVector(machine);
+        outcome.wordResult = true;
+        break;
+    case 28:  // write protect disk: host folders stay writable
+        outcome.result = 0x00;
+        break;
+    case 29:  // read-only vector: none
+        outcome.result = 0x0000;
+        outcome.wordResult = true;
+        break;
+    case 30:  // set file attributes: not kept on the host
+        outcome.result = fcbHostFile(machine, de) ? 0x00 : 0xFF;
+        break;
+    case 31:
+        outcome.result = bdosDiskParameterBlock(machine);
+        outcome.wordResult = true;
+        break;
+    case 32:  // get (E = FFh) or set user number; all users share the folder
+        if (e == 0xFF) {
+            outcome.result = machine.currentUser;
+        } else {
+            machine.currentUser = static_cast<std::uint8_t>(e & 0x0F);
+        }
+        break;
+    case 33:
+        outcome.result = bdosReadRandom(machine, de);
+        break;
+    case 34:
+    case 40:  // write random with zero fill: the host fills gaps with zeros anyway
+        outcome.result = bdosWriteRandom(machine, de);
+        break;
+    case 35:
+        outcome.result = bdosComputeFileSize(machine, de);
+        break;
+    case 36:  // set random record from the sequential position
+        setFcbRandomRecord(machine, de, fcbSequentialRecord(machine, de));
+        break;
+    case 37:  // reset drive
+        outcome.result = 0x00;
         break;
     case 45:  // CP/M 3 "set BDOS error mode": errors are always returned, nothing to do
         break;
@@ -686,6 +1194,24 @@ void dispatchBdos(Z80Machine& machine)
     const std::uint16_t caller = static_cast<std::uint16_t>(
         machine.memory[sp] | (machine.memory[(sp + 1) & 0xFFFFu] << 8));
 
+    // Describe the FCB before the call changes it (trace only).
+    std::string detail;
+    const bool usesFcb = (functionId >= 15 && functionId <= 23) || functionId == 30
+                      || (functionId >= 33 && functionId <= 36) || functionId == 40;
+    if (machine.bdosTrace && usesFcb) {
+        const std::uint8_t dr = mem(machine, de);
+        std::ostringstream text;
+        text << "FCB " << (dr == 0 ? std::string("@") : dr == '?' ? std::string("?")
+                                    : std::string(1, static_cast<char>('A' + ((dr & 0x1F) - 1))))
+             << ":'" << fcbNameField(machine, de + 1) << "' ex=" << int(mem(machine, de + kFcbEx))
+             << " s2=" << int(mem(machine, de + kFcbS2)) << " cr=" << int(mem(machine, de + kFcbCr))
+             << " r=" << fcbRandomRecord(machine, de);
+        if (functionId == 23) {
+            text << " -> '" << fcbNameField(machine, de + 17) << "'";
+        }
+        detail = text.str();
+    }
+
     BdosOutcome outcome;
     // Exceptions must not unwind through the C Z80 core.
     try {
@@ -714,7 +1240,7 @@ void dispatchBdos(Z80Machine& machine)
 
     if (machine.bdosTrace) {
         try {
-            machine.bdosTrace(BdosTraceEvent{functionId, de, caller, Z80_HL(cpu), outcome.supported});
+            machine.bdosTrace(BdosTraceEvent{functionId, de, caller, Z80_HL(cpu), outcome.supported, detail});
         } catch (...) {
         }
     }
@@ -1094,6 +1620,15 @@ RunResult runZ80ComProgram(const RunRequest& request,
         machine.hostBaseDir = std::filesystem::path(request.hostDirectory.toStdString());
     } else {
         machine.hostBaseDir = std::filesystem::path(programPath.toStdString()).parent_path();
+    }
+    {   // A relative program path ("ASM.COM") has an empty parent: use the
+        // working directory, and make the drive folder absolute.
+        std::error_code ec;
+        const std::filesystem::path absolute = std::filesystem::absolute(
+            machine.hostBaseDir.empty() ? std::filesystem::path(".") : machine.hostBaseDir, ec);
+        if (!ec) {
+            machine.hostBaseDir = absolute.lexically_normal();
+        }
     }
     setupCcpEnvironment(machine, request.commandTail.toStdString());
 
