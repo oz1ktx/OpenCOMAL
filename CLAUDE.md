@@ -1,0 +1,81 @@
+# OpenCOMAL — notes for Claude
+
+A retro-computing nostalgia and experimentation project. It started as a modern C++20
+rebuild of OpenCOMAL with a Qt6 IDE. **Current work: Z80 assembly and running
+CP/M-80 `.COM` binaries** inside the same IDE.
+
+Imported from `.github/copilot-instructions.md` (Copilot was used before Claude). That
+file and `docs/PROJECT_STATUS.md` predate the Z80/CP/M work; this file is the more current one.
+
+## Build, run, test
+
+```bash
+git submodule update --init --recursive        # third_party/Z80, Zeta, sjasmplus
+cd build && cmake .. && make -j$(nproc)
+./build/libcomal-runtime/comal-run path/to/file.lst   # batch COMAL runner
+./build/comal-ide/comal-ide                           # Qt6 IDE
+./build/libcomal-cpm/cpm-run [-t] PROG.COM [ARGS]     # run a CP/M binary in the terminal (-t: BDOS trace)
+cd build && ctest --output-on-failure                 # all tests
+bash tests/run_tests.sh                               # COMAL program tests only
+```
+
+- C++20, GCC 15, CMake ≥ 3.16. Fedora host (packages are `-devel`).
+- Dependencies: Qt6 (base, svg, multimedia), QScintilla-qt6, qtermwidget6, fluidsynth,
+  ncurses, readline.
+- Bison/Flex output (`parser.tab.cc`, `lex.yy.cc`) is generated into `build/libcomal-parser/`.
+- `legacy/` is the original C implementation (`pdc*` files), for reference only. It has its own Makefile.
+  `.github/CONTINUE_LATER.md` describes old socket work on the legacy tree, not the modern code.
+
+## Layout
+
+| Module | Role |
+|---|---|
+| `libcomal-parser/` | Bison/Flex grammar (`src/pdcpars.y`, `src/pdclex.l`) → modern AST (`include/comal_ast_modern.h`). Accepts numbered and numberless programs. |
+| `libcomal-runtime/` | COMAL interpreter: `executor.cpp` (statement dispatch), `evaluator.cpp`, `builtins.cpp`, `value.cpp`, `scope.cpp`. Has no Z80/CP/M code. |
+| `libcomal-cpm/` | Z80 + CP/M backend: `.COM` loader, Z80 run loop on `redcode/Z80`, BDOS shim, `sjasmplus` assembler adapter, debug snapshots. |
+| `libcomal-graphics/` | 13 DRAW commands, scene model. |
+| `libcomal-sound/` | TONE, PLAY (ABC notation subset), fluidsynth. |
+| `comal-lsp/` | LSP server for COMAL. |
+| `comal-ide/` | Qt6 IDE: `main_window.cpp`, `code_editor_panel.cpp`, `run_worker.cpp`, `language_backend.cpp`/`language_profile.h` (picks the COMAL or Z80 backend), `debug_adapter.cpp`, `assembly_output_panel.cpp`, `direct_command_panel.cpp` (console, uses qtermwidget). |
+| `third_party/` | Git submodules: `Z80`, `Zeta`, `sjasmplus`. Do not edit them. |
+| `tests/` | `programs/` (numbered `.lst`), `programs-nonum/`, `assembly/` (`.asm` + `demo.com`), `cpm/` (original CP/M binaries), `run_tests.sh`. |
+
+## Z80 / CP/M-80 path (current focus)
+
+- Design and status: `docs/future_assembly_addon.md` (see "Current Status" and "Choices Made So Far").
+- Flow: `.asm`/`.z80`/`.s` → `SjasmplusAssembler` (behind `IZ80Assembler`) → `.COM` → `Z80CpmBackend`.
+  Raw `.com` files take the same execution path.
+- CP/M memory layout: program loaded at `0100h`, warm boot at `0000h`, `0005h` holds `JP F000h`,
+  and BDOS is trapped when the CPU fetches `F000h` (so programs like DDT can redirect `0005h`).
+  The command tail is at `0080h` (also the default DMA), and the default FCBs are at `005Ch`/`006Ch` (`RunRequest::commandTail`).
+- BDOS: all CP/M 2.2 functions 0–40 are implemented, plus 45 (CP/M 3, no-op) and 248 (RunCPM ms timer).
+  Results follow CP/M 2.2: A=L, B=H. An unsupported call stops the run with its number. There is no BIOS jump table yet.
+- Files: drive A: is the host drive folder, and B:–P: are subfolders named `B`–`P` when present. Every FCB call
+  works on the host file named in the FCB, at the record given by the FCB's own s2/ex/cr (or r0–r2). No per-FCB
+  state is kept. Names are matched case-insensitively, and new files are created upper-case. Search
+  (17/18) returns one directory entry per 16K extent. The DPB (2K blocks, 8 MB, 1024 entries) and the allocation vector
+  are kept at `F010h`/`F100h`, above the BDOS entry. The `cpm_*` CTests and `tests/cpm/README.md` show what runs.
+- Console input is `IConsoleInput` (`keyAvailable()` non-blocking, `readKey()` blocking, `nullopt` ends
+  the run). In the IDE, `RunWorker` implements it with a key queue filled from the console terminal
+  (`DirectCommandPanel::programKeys`, from QTermWidget's `sendData` in teletype mode, so there is no local echo; BDOS echoes).
+  The old `consoleInput` string and `consoleInputProvider` are adapted to it for tests and headless callers.
+- `comal-ide` must be built position-independent (`CMAKE_POSITION_INDEPENDENT_CODE`). Without it, pointer-to-member
+  `connect()` to qtermwidget signals fails silently. `test_z80_terminal_keyboard` (offscreen, QTest) covers this.
+- Files: FCB/DMA operations on the host filesystem. The drive defaults to the program's
+  directory and can be remapped in IDE settings. There is no disk-image emulation.
+- Console output goes to the same Direct Command panel as COMAL `PRINT`. IDE input is wired to Z80 console reads.
+- Debugging: source-level stepping, line breakpoints, and register/flag/memory/disassembly views when paused.
+- Tests: `comal-ide/tests/test_z80_com_loader.cpp` and `test_z80_backend_bdos.cpp` (CTest
+  names `z80_com_loader` and `z80_backend_bdos`). Check runtime output through `z80RuntimeOutput`, not `errorMessage`.
+  The `cpm_*` CTests run original CP/M binaries from `tests/cpm/` through `cpm-run` and match on their output.
+- Keep `sjasmplus` behind the adapter. Its ZX Spectrum features should not leak into OpenCOMAL.
+
+## Conventions
+
+- Make small, localized changes. Modern C++ files use the `comal_*` prefix; legacy C uses `pdc*`.
+- Runtime `Value` is a `std::variant<int64_t, double, std::string>`. Control flow uses exceptions
+  (`ReturnSignal`, `StopSignal`). Scopes use `ScopeStack` (with CLOSED support).
+- New COMAL statements go into the executor dispatch switch, with a test `.lst` added under `tests/`.
+- New Z80/BDOS behavior needs a test case in `test_z80_backend_bdos.cpp`.
+- Keyword help lives in `docs/comal-keyword-docs.tsv`. A CTest checks its format.
+- Tests that are interactive or loop forever are skipped in `tests/run_tests.sh`. Add new ones of that kind to its skip list.

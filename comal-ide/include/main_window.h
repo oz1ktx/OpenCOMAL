@@ -3,6 +3,7 @@
 #include <QMainWindow>
 #include <memory>
 #include "comal_lsp_client.h"
+#include "language_profile.h"
 
 class QTabWidget;
 class QDockWidget;
@@ -45,6 +46,8 @@ private:
     void updateAssemblyActionVisibility(const QString &filePath);
 
     void startSingleStepRun(const QString &title);
+    void beginProgramConsole(LanguageId language);  // Z80: terminal becomes the keyboard
+    void endProgramConsole();
     
     // Settings persistence
     void saveWindowState();

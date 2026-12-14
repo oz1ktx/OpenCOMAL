@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <QString>
 #include <string>
 #include <vector>
@@ -76,15 +77,52 @@ public:
                                   const Z80DebugSnapshot& snapshot) = 0;
 };
 
+/// Character-level console input, as a CP/M console device sees it.
+/// Implementations are called from the thread that runs the Z80.
+class IConsoleInput {
+public:
+    virtual ~IConsoleInput() = default;
+    /// Non-blocking: is a key waiting? (BDOS 11, BDOS 6 with E=FFh/FEh)
+    virtual bool keyAvailable() = 0;
+    /// Blocks until a key arrives. std::nullopt means no more input will
+    /// come (end of a script/pipe, or a stop request) and ends the run.
+    virtual std::optional<std::uint8_t> readKey() = 0;
+};
+
+/// One BDOS call, reported after it has been handled.
+struct BdosTraceEvent {
+    std::uint8_t function{0};
+    std::uint16_t de{0};
+    std::uint16_t callerAddress{0};   ///< Return address on the Z80 stack.
+    std::uint16_t result{0};          ///< HL on return.
+    bool supported{true};
+    /// For FCB functions, the FCB as it was on entry: drive, name, ex/s2/cr, random record.
+    std::string detail;
+};
+
 struct RunRequest {
     QString programPath;
     QString sourceText;
     bool hasSourceText{false};
+    /// Command-line arguments as typed after the program name at a CP/M
+    /// prompt. Used to build the command tail at 0080h and the default
+    /// FCBs at 005Ch/006Ch, as the CCP would.
+    QString commandTail;
+    /// Pre-supplied console input. Used only when consoleInputSource is null.
     QString consoleInput;
+    /// Called for more input once consoleInput is used up (line-based, blocking).
+    /// Used only when consoleInputSource is null.
     std::function<std::string()> consoleInputProvider;
+    /// Character-level input; when set it replaces consoleInput and consoleInputProvider.
+    IConsoleInput* consoleInputSource{nullptr};
     std::function<void(const std::string&)> consoleOutputSink;
     QString hostDirectory;
     IExecutionControl* executionControl{nullptr};
+    /// Stop with an error after this many instructions; 0 means no limit.
+    std::size_t maxInstructions{kDefaultMaxInstructions};
+    std::function<void(const BdosTraceEvent&)> bdosTrace;
+
+    static constexpr std::size_t kDefaultMaxInstructions = 2'000'000;
 };
 
 struct RunResult {
@@ -100,6 +138,9 @@ struct RunResult {
     QString assemblyConsoleOutput;
     std::vector<AssemblerDiagnostic> assemblyDiagnostics;
     QString z80RuntimeOutput;
+    /// How the program ended, e.g. "warm boot (JP 0000h)", "BDOS 0", "console input ended".
+    QString exitDescription;
+    std::size_t instructionCount{0};
 };
 
 class SjasmplusAssembler final : public IZ80Assembler {

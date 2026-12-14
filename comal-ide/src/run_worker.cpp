@@ -233,12 +233,13 @@ void RunWorker::requestStop()
     getInterp()->interrupt().request();
 }
 
-void RunWorker::provideZ80Input(const QString &line)
+void RunWorker::provideZ80Keys(const QByteArray &keys)
 {
     {
         std::lock_guard<std::mutex> lock(z80DebugMutex_);
-        z80Input_ = line.toStdString() + "\r";
-        z80InputReady_ = true;
+        for (const char ch : keys) {
+            z80Keys_.push_back(static_cast<std::uint8_t>(ch));
+        }
     }
     z80DebugCv_.notify_all();
 }
@@ -332,8 +333,9 @@ void RunWorker::run()
 
     const BackendRunResult result = backend->run(
         BackendRunContext{getInterp(), source_, true, directCmd_, programPath_, cpmDrivePath_,
-                          [this] { return readZ80Input(); },
+                          {},
                           [this](const QString& output) { emit z80RuntimeOutput(output); },
+                          language_ == LanguageId::Z80Assembly ? this : nullptr,
                           language_ == LanguageId::Z80Assembly ? this : nullptr});
 
     // Emit assembly signals if assembly was attempted (Z80 only)
@@ -449,28 +451,32 @@ void RunWorker::resetZ80ExecutionState()
         z80PausedLine_ = 0;
         z80PausedAddress_ = 0;
         z80SkipBreakpointAddress_ = std::nullopt;
-        z80InputReady_ = false;
-        z80Input_.clear();
+        z80Keys_.clear();
     }
     z80DebugCv_.notify_all();
 }
 
-std::string RunWorker::readZ80Input()
+bool RunWorker::keyAvailable()
 {
-    {
-        std::lock_guard<std::mutex> lock(z80DebugMutex_);
-        z80InputReady_ = false;
-        z80Input_.clear();
-    }
+    std::lock_guard<std::mutex> lock(z80DebugMutex_);
+    return !z80Keys_.empty();
+}
 
-    emit z80InputRequested(QString());
-
+std::optional<std::uint8_t> RunWorker::readKey()
+{
     std::unique_lock<std::mutex> lock(z80DebugMutex_);
+    if (z80Keys_.empty()) {
+        lock.unlock();
+        emit z80InputRequested();
+        lock.lock();
+    }
     z80DebugCv_.wait(lock, [this] {
-        return z80InputReady_ || z80StopRequested_.load(std::memory_order_acquire);
+        return !z80Keys_.empty() || z80StopRequested_.load(std::memory_order_acquire);
     });
     if (z80StopRequested_.load(std::memory_order_acquire)) {
-        return "\r";
+        return std::nullopt;   // ends the run
     }
-    return std::exchange(z80Input_, std::string());
+    const std::uint8_t key = z80Keys_.front();
+    z80Keys_.pop_front();
+    return key;
 }
