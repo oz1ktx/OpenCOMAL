@@ -20,6 +20,7 @@ using Z80DebugFlag = comal::cpm::Z80DebugFlag;
 using Z80DisassemblyLine = comal::cpm::Z80DisassemblyLine;
 using Z80DebugSnapshot = comal::cpm::Z80DebugSnapshot;
 using IBackendExecutionControl = comal::cpm::IExecutionControl;
+using IBackendConsoleInput = comal::cpm::IConsoleInput;
 
 struct BackendRunContext {
     comal::runtime::Interpreter *interpreter;
@@ -31,6 +32,8 @@ struct BackendRunContext {
     std::function<std::string()> z80InputProvider;
     std::function<void(const QString&)> z80OutputSink;
     IBackendExecutionControl *executionControl{nullptr};
+    /// Key-by-key console for Z80 programs; when set it replaces z80InputProvider.
+    IBackendConsoleInput *z80ConsoleInput{nullptr};
 };
 
 struct BackendRunResult {

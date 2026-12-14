@@ -54,8 +54,18 @@ DirectCommandPanel::DirectCommandPanel(QWidget *parent)
     output_->startTerminalTeletype();
     layout->addWidget(output_, /*stretch=*/1);
 
+    // In teletype mode keystrokes are not echoed or sent anywhere by the
+    // widget itself; they arrive here and go to a running program only.
+    connect(output_, &QTermWidget::sendData, this, [this](const char *data, int length) {
+        if (programKeyboard_ && length > 0) {
+            emit programKeys(QByteArray(data, length));
+        }
+    });
+
     // Command input line
-    auto *inputLayout = new QHBoxLayout;
+    inputRow_ = new QWidget(this);
+    auto *inputLayout = new QHBoxLayout(inputRow_);
+    inputLayout->setContentsMargins(0, 0, 0, 0);
     promptLabel_ = new QLabel(tr(">"), this);
     promptLabel_->setFont(QFont("Monospace", 10));
     input_ = new QLineEdit(this);
@@ -63,7 +73,7 @@ DirectCommandPanel::DirectCommandPanel(QWidget *parent)
     input_->setPlaceholderText(tr("Enter COMAL command..."));
     inputLayout->addWidget(promptLabel_);
     inputLayout->addWidget(input_);
-    layout->addLayout(inputLayout);
+    layout->addWidget(inputRow_);
 
     connect(input_, &QLineEdit::returnPressed,
             this,   &DirectCommandPanel::onCommandEntered);
@@ -167,6 +177,20 @@ void DirectCommandPanel::saveOutput()
     if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
         file.write(output_->selectedText(true).toUtf8());
     }
+}
+
+void DirectCommandPanel::setProgramKeyboard(bool enabled)
+{
+    programKeyboard_ = enabled;
+    inputRow_->setVisible(!enabled);
+    if (enabled) {
+        focusTerminal();
+    }
+}
+
+void DirectCommandPanel::focusTerminal()
+{
+    output_->setFocus();
 }
 
 void DirectCommandPanel::applyFont(const QFont &font)

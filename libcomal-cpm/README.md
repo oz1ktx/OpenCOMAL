@@ -6,7 +6,9 @@ C++20 library for OpenCOMAL's Z80 assembly and CP/M-compatible execution path.
 
 - **`.COM` image loading** — load binaries at `0100h` with CP/M-style warm-boot and BDOS vectors
 - **Z80 execution** — run `.COM` programs on the vendored `redcode/Z80` core
-- **BDOS shim** — minimal CP/M-compatible console, DMA, and FCB-backed file operations
+- **BDOS** — CP/M 2.2 functions 0–40: console (with line editing), sequential and random file I/O, directory search, make/rename/delete, and disk information (DPB, allocation and login vectors). BDOS is trapped at its real entry address (`F000h`), so programs that redirect the `0005h` vector still work
+- **Drives on host folders** — A: is the drive folder, and B:–P: are its subfolders `B`–`P` when present. File names are matched case-insensitively
+- **CCP environment** — command tail at `0080h` and default FCBs at `005Ch`/`006Ch`, built from `RunRequest::commandTail`
 - **Assembly integration** — assemble `.asm` / `.z80` / `.s` via the `sjasmplus` adapter
 - **Source-level debug snapshots** — registers, flags, memory windows, and disassembly rows for paused execution
 
@@ -18,12 +20,35 @@ C++20 library for OpenCOMAL's Z80 assembly and CP/M-compatible execution path.
 | `include/z80_com_loader.h` | `.COM` image loader and memory layout |
 | `src/comal_cpm_backend.cpp` | Z80 execution loop, BDOS shim, source mapping, assembler adapter |
 | `src/z80_com_loader.cpp` | `.COM` loader implementation |
+| `tools/cpm_run.cpp` | `cpm-run` command-line runner |
 
 ## Building
 
 ```bash
 cd build && cmake .. && make comal-cpm -j$(nproc)
 ```
+
+## cpm-run
+
+Runs a `.COM` program (or a Z80 source file) in the terminal:
+
+```bash
+build/libcomal-cpm/cpm-run [options] PROGRAM.COM [ARGUMENTS...]
+build/libcomal-cpm/cpm-run -d tests/cpm tests/cpm/cpm22/DUMP.COM TEST.TXT
+build/libcomal-cpm/cpm-run tests/cpm/bbcbasic/BBCBASIC.COM          # interactive
+build/libcomal-cpm/cpm-run -t -i 'PRINT 6*7\r*BYE\r' tests/cpm/bbcbasic/BBCBASIC.COM
+```
+
+- `ARGUMENTS` become the command tail, as typed after the program name at an `A>` prompt.
+- `-d DIR` picks the host folder used as the drive (default: the program's folder).
+- Console: a terminal is put in raw mode (key by key, no local echo; Ctrl-C still quits `cpm-run`).
+  Piped input is read as it arrives. `-i TEXT` supplies input as a string and is "typed" only
+  while the program sits idle at a prompt, because many programs poll the keyboard while printing
+  and would otherwise swallow type-ahead.
+- `-t` logs every BDOS call to stderr: function, DE, caller address, result and, for file calls, the FCB (drive, name, position). Unsupported calls stop the run and are named.
+- `-m N` sets an instruction limit (default: none).
+
+The CTests `cpm_*` run the original CP/M binaries in [`tests/cpm`](../tests/cpm/README.md) through `cpm-run`.
 
 ## See Also
 
