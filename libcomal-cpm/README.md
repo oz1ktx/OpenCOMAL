@@ -7,6 +7,7 @@ C++20 library for OpenCOMAL's Z80 assembly and CP/M-compatible execution path.
 - **`.COM` image loading** — load binaries at `0100h` with CP/M-style warm-boot and BDOS vectors
 - **Z80 execution** — run `.COM` programs on the vendored `redcode/Z80` core
 - **BDOS** — CP/M 2.2 functions 0–40: console (with line editing), sequential and random file I/O, directory search, make/rename/delete, and disk information (DPB, allocation and login vectors). BDOS is trapped at its real entry address (`F000h`), so programs that redirect the `0005h` vector still work
+- **BIOS** — the CP/M 2.2 jump table at `FA00h` (found through `0001h`): console I/O, `SELDSK` with disk parameters, dummy list/punch/reader devices. Raw sector access returns an error, since drives are host folders
 - **Drives on host folders** — A: is the drive folder, and B:–P: are its subfolders `B`–`P` when present. File names are matched case-insensitively
 - **CCP environment** — command tail at `0080h` and default FCBs at `005Ch`/`006Ch`, built from `RunRequest::commandTail`
 - **Assembly integration** — assemble `.asm` / `.z80` / `.s` via the `sjasmplus` adapter
@@ -45,7 +46,7 @@ build/libcomal-cpm/cpm-run -t -i 'PRINT 6*7\r*BYE\r' tests/cpm/bbcbasic/BBCBASIC
   Piped input is read as it arrives. `-i TEXT` supplies input as a string and is "typed" only
   while the program sits idle at a prompt, because many programs poll the keyboard while printing
   and would otherwise swallow type-ahead.
-- `-t` logs every BDOS call to stderr: function, DE, caller address, result and, for file calls, the FCB (drive, name, position). Unsupported calls stop the run and are named.
+- `-t` logs every BIOS and BDOS call to stderr. BDOS lines show the function, DE, caller address, result and, for file calls, the FCB (drive, name, position). Unsupported calls stop the run and are named.
 - `-m N` sets an instruction limit (default: none).
 
 The CTests `cpm_*` run the original CP/M binaries in [`tests/cpm`](../tests/cpm/README.md) through `cpm-run`.

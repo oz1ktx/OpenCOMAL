@@ -9,28 +9,34 @@
 #include <QFileDialog>
 #include <QApplication>
 #include <QClipboard>
+#include <QFontMetrics>
+#include <QKeyEvent>
+#include <QSocketNotifier>
+#include <QStyle>
 
+#include <cerrno>
+#include <cmath>
+#include <fcntl.h>
+#include <termios.h>
 #include <unistd.h>
 
 namespace {
 
-void writeTerminalOutput(QTermWidget *terminal, const QString &text)
-{
-    const int fd = terminal->getPtySlaveFd();
-    if (fd < 0) {
-        return;
-    }
+constexpr int kProgramColumns = 80;
+constexpr int kProgramLines = 24;
+constexpr int kTerminalMargin = 4;
 
-    const QByteArray bytes = text.toUtf8();
-    const char *data = bytes.constData();
-    qsizetype remaining = bytes.size();
-    while (remaining > 0) {
-        const ssize_t written = ::write(fd, data, static_cast<size_t>(remaining));
-        if (written <= 0) {
-            return;
-        }
-        data += written;
-        remaining -= written;
+/// Make the pty pass bytes through unchanged and never block the writer.
+void configureTerminalPty(int fd)
+{
+    termios settings{};
+    if (::tcgetattr(fd, &settings) == 0) {
+        settings.c_oflag &= ~static_cast<tcflag_t>(OPOST);
+        ::tcsetattr(fd, TCSANOW, &settings);
+    }
+    const int flags = ::fcntl(fd, F_GETFL);
+    if (flags >= 0) {
+        ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
     }
 }
 
@@ -48,11 +54,20 @@ DirectCommandPanel::DirectCommandPanel(QWidget *parent)
     output_->setTerminalFont(QFont("Monospace", 10));
     output_->setScrollBarPosition(QTermWidget::ScrollBarRight);
     output_->setHistorySize(2000);
+    output_->setMargin(kTerminalMargin);
+    applyColorScheme(defaultColorScheme());
     output_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(output_, &QTermWidget::customContextMenuRequested,
             this,    &DirectCommandPanel::showOutputContextMenu);
     output_->startTerminalTeletype();
+    if (const int fd = output_->getPtySlaveFd(); fd >= 0) {
+        configureTerminalPty(fd);
+        terminalWritable_ = new QSocketNotifier(fd, QSocketNotifier::Write, this);
+        terminalWritable_->setEnabled(false);
+        connect(terminalWritable_, &QSocketNotifier::activated, this, &DirectCommandPanel::flushTerminal);
+    }
     layout->addWidget(output_, /*stretch=*/1);
+    (output_->focusProxy() ? output_->focusProxy() : output_)->installEventFilter(this);
 
     // In teletype mode keystrokes are not echoed or sent anywhere by the
     // widget itself; they arrive here and go to a running program only.
@@ -82,9 +97,43 @@ DirectCommandPanel::DirectCommandPanel(QWidget *parent)
     appendOutput("OpenCOMAL Direct Command\nReady.\n");
 }
 
+void DirectCommandPanel::writeTerminal(const QString &text)
+{
+    if (!terminalWritable_) {
+        return;
+    }
+    QByteArray bytes = text.toUtf8();
+    if (!programKeyboard_) {
+        // COMAL output uses LF as "new line". CP/M programs send CR
+        // themselves and use a bare LF to move straight down.
+        bytes.replace('\n', "\r\n");
+    }
+    pendingOutput_ += bytes;
+    flushTerminal();
+}
+
+void DirectCommandPanel::flushTerminal()
+{
+    while (!pendingOutput_.isEmpty()) {
+        const ssize_t written = ::write(output_->getPtySlaveFd(), pendingOutput_.constData(),
+                                        static_cast<size_t>(pendingOutput_.size()));
+        if (written > 0) {
+            pendingOutput_.remove(0, written);
+        } else if (written < 0 && errno == EINTR) {
+            continue;
+        } else {
+            if (written == 0 || errno != EAGAIN) {
+                pendingOutput_.clear();   // the pty is gone
+            }
+            break;
+        }
+    }
+    terminalWritable_->setEnabled(!pendingOutput_.isEmpty());
+}
+
 void DirectCommandPanel::appendOutput(const QString &text)
 {
-    writeTerminalOutput(output_, text);
+    writeTerminal(text);
     output_->scrollToEnd();
 }
 
@@ -131,7 +180,7 @@ void DirectCommandPanel::showInputMarker(const QString &prompt)
 
 void DirectCommandPanel::echoInput(const QString &text)
 {
-    writeTerminalOutput(output_, text + "\r\n");
+    writeTerminal(text + "\r\n");
     output_->scrollToEnd();
 
     promptLabel_->setText(tr(">"));
@@ -163,6 +212,7 @@ void DirectCommandPanel::showOutputContextMenu(const QPoint &pos)
 
 void DirectCommandPanel::clearOutput()
 {
+    pendingOutput_.clear();
     output_->clear();
     promptLabel_->setText(tr(">"));
 }
@@ -181,11 +231,49 @@ void DirectCommandPanel::saveOutput()
 
 void DirectCommandPanel::setProgramKeyboard(bool enabled)
 {
+    if (programKeyboard_ && !enabled) {
+        // Undo what a full-screen program may have left behind: scroll region
+        // (resetting it homes the cursor, hence save/restore), attributes,
+        // line-drawing character set, hidden cursor.
+        writeTerminal(QStringLiteral("\x1b" "7\x1b[r\x1b" "8\x1b[0m\x1b(B\x0f\x1b[?25h"));
+    }
     programKeyboard_ = enabled;
     inputRow_->setVisible(!enabled);
+    updateTerminalMinimumSize();
     if (enabled) {
         focusTerminal();
     }
+}
+
+bool DirectCommandPanel::eventFilter(QObject *watched, QEvent *event)
+{
+    if (programKeyboard_ && event->type() == QEvent::ShortcutOverride) {
+        // CP/M editors (WordStar, Turbo Pascal) are driven by control keys
+        // that the IDE also uses: ^S, ^X, ^F, ^Q... Accepting the override
+        // makes Qt deliver the key to the terminal.
+        const auto *key = static_cast<QKeyEvent *>(event);
+        if (key->modifiers() == Qt::ControlModifier && key->key() >= Qt::Key_At && key->key() <= Qt::Key_Underscore) {
+            event->accept();
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void DirectCommandPanel::updateTerminalMinimumSize()
+{
+    if (!programKeyboard_) {
+        output_->setMinimumSize(0, 0);
+        return;
+    }
+    // Full-screen CP/M programs assume an 80x24 terminal. The extra half
+    // cell absorbs rounding in the widget's own cell size calculation.
+    const QFontMetrics metrics(output_->getTerminalFont());
+    const int scrollBar = style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+    const int width = static_cast<int>(
+        std::ceil((kProgramColumns + 0.5) * metrics.horizontalAdvance(QLatin1Char('M'))));
+    const int height = static_cast<int>(std::ceil((kProgramLines + 0.5) * metrics.height()));
+    output_->setMinimumSize(width + scrollBar + 2 * kTerminalMargin, height + 2 * kTerminalMargin);
 }
 
 void DirectCommandPanel::focusTerminal()
@@ -197,4 +285,19 @@ void DirectCommandPanel::applyFont(const QFont &font)
 {
     output_->setTerminalFont(font);
     input_->setFont(font);
+    updateTerminalMinimumSize();
+}
+
+QString DirectCommandPanel::defaultColorScheme()
+{
+    return QStringLiteral("Nord");
+}
+
+void DirectCommandPanel::applyColorScheme(const QString &name)
+{
+    const QStringList available = QTermWidget::availableColorSchemes();
+    const QString scheme = available.contains(name) ? name : defaultColorScheme();
+    if (available.contains(scheme)) {
+        output_->setColorScheme(scheme);
+    }
 }

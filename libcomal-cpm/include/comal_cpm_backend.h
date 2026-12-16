@@ -100,6 +100,15 @@ struct BdosTraceEvent {
     std::string detail;
 };
 
+/// One call through the BIOS jump table, reported after it has been handled.
+struct BiosTraceEvent {
+    int function{0};                  ///< Table index: 0 BOOT, 1 WBOOT, 2 CONST, 3 CONIN, 4 CONOUT...
+    std::uint16_t bc{0};
+    std::uint16_t callerAddress{0};   ///< Return address on the Z80 stack.
+    std::uint8_t a{0};                ///< A on return.
+    std::uint16_t hl{0};              ///< HL on return.
+};
+
 struct RunRequest {
     QString programPath;
     QString sourceText;
@@ -121,6 +130,7 @@ struct RunRequest {
     /// Stop with an error after this many instructions; 0 means no limit.
     std::size_t maxInstructions{kDefaultMaxInstructions};
     std::function<void(const BdosTraceEvent&)> bdosTrace;
+    std::function<void(const BiosTraceEvent&)> biosTrace;
 
     static constexpr std::size_t kDefaultMaxInstructions = 2'000'000;
 };

@@ -1,10 +1,14 @@
 #include "settings_dialog.h"
+#include "direct_command_panel.h"
+
+#include <qtermwidget.h>
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QLabel>
+#include <QComboBox>
 #include <QFontComboBox>
 #include <QSpinBox>
 #include <QPushButton>
@@ -18,6 +22,15 @@ namespace {
 constexpr const char *kDefaultFontFamily = "Monospace";
 constexpr int kDefaultFontSize = 11;
 constexpr const char *kCpmDrivePathKey = "CpmDrive/HostPath";
+constexpr const char *kColorSchemeKey = "OutputPanel/ColorScheme";
+
+void selectColorScheme(QComboBox *combo, const QString &name)
+{
+    int index = combo->findText(name);
+    if (index < 0)
+        index = combo->findText(DirectCommandPanel::defaultColorScheme());
+    combo->setCurrentIndex(index);
+}
 }
 
 SettingsDialog::SettingsDialog(QWidget *parent)
@@ -57,7 +70,7 @@ void SettingsDialog::createWidgets()
     mainLayout->addWidget(editorGroup);
 
     // ── Output Panel Font Group ──────────────────────────────────────
-    auto *outputGroup = new QGroupBox(tr("Output Panel Font"), this);
+    auto *outputGroup = new QGroupBox(tr("Output Panel"), this);
     auto *outputLayout = new QGridLayout(outputGroup);
 
     auto *outputFontLabel = new QLabel(tr("Font:"), this);
@@ -73,6 +86,15 @@ void SettingsDialog::createWidgets()
     outputFontSizeSpinBox_->setSuffix(tr(" pt"));
     outputLayout->addWidget(outputSizeLabel, 1, 0);
     outputLayout->addWidget(outputFontSizeSpinBox_, 1, 1);
+
+    auto *colorSchemeLabel = new QLabel(tr("Colours:"), this);
+    colorSchemeCombo_ = new QComboBox(this);
+    QStringList colorSchemes = QTermWidget::availableColorSchemes();
+    colorSchemes.sort(Qt::CaseInsensitive);
+    colorSchemes.removeDuplicates();
+    colorSchemeCombo_->addItems(colorSchemes);
+    outputLayout->addWidget(colorSchemeLabel, 2, 0);
+    outputLayout->addWidget(colorSchemeCombo_, 2, 1);
 
     mainLayout->addWidget(outputGroup);
 
@@ -142,6 +164,8 @@ void SettingsDialog::loadSettings()
     outputFontCombo_->setCurrentFont(QFont(outputFontFamily));
     outputFontSizeSpinBox_->setValue(outputFontSize);
 
+    selectColorScheme(colorSchemeCombo_, settings.value(kColorSchemeKey).toString());
+
     cpmDrivePathEdit_->setText(settings.value(kCpmDrivePathKey, QString()).toString());
 }
 
@@ -156,6 +180,7 @@ void SettingsDialog::saveSettings()
     // Save output font settings
     settings.setValue("OutputFont/Family", outputFontCombo_->currentFont().family());
     settings.setValue("OutputFont/Size", outputFontSizeSpinBox_->value());
+    settings.setValue(kColorSchemeKey, colorSchemeCombo_->currentText());
     settings.setValue(kCpmDrivePathKey, cpmDrivePathEdit_->text().trimmed());
 
     settings.sync();
@@ -167,6 +192,7 @@ void SettingsDialog::onApply()
     editorFont_ = QFont(editorFontCombo_->currentFont().family(), editorFontSizeSpinBox_->value());
     outputFont_ = QFont(outputFontCombo_->currentFont().family(), outputFontSizeSpinBox_->value());
     emit fontsApplied(editorFont_, outputFont_);
+    emit colorSchemeApplied(colorSchemeCombo_->currentText());
 }
 
 void SettingsDialog::onOkClicked()
@@ -186,6 +212,7 @@ void SettingsDialog::onResetDefaultsClicked()
     editorFontSizeSpinBox_->setValue(kDefaultFontSize);
     outputFontCombo_->setCurrentFont(QFont(kDefaultFontFamily));
     outputFontSizeSpinBox_->setValue(kDefaultFontSize);
+    selectColorScheme(colorSchemeCombo_, DirectCommandPanel::defaultColorScheme());
     cpmDrivePathEdit_->clear();
 
     // Apply immediately so users can preview defaults without closing the dialog.
