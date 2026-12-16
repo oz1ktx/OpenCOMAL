@@ -73,6 +73,8 @@ bash tests/run_tests.sh                               # COMAL program tests only
 - Files: FCB/DMA operations on the host filesystem. The drive defaults to the program's
   directory and can be remapped in IDE settings. There is no disk-image emulation.
 - Console output goes to the same Direct Command panel as COMAL `PRINT`. IDE input is wired to Z80 console reads.
+- qtermwidget forces full font hinting, which can make bold wider than normal text, so the cursor drifts off bold lines.
+  `DirectCommandPanel::setTerminalFont` corrects this; do not call `QTermWidget::setTerminalFont` directly.
 - Menu and toolbar must share one `QAction` per shortcut. Two actions with the same key make it ambiguous, and Qt triggers neither.
 - Debugging: source-level stepping, line breakpoints, and register/flag/memory/disassembly views when paused.
 - Tests: `comal-ide/tests/test_z80_com_loader.cpp` and `test_z80_backend_bdos.cpp` (CTest
