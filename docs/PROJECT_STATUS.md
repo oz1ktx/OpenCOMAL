@@ -218,6 +218,22 @@ perf report --stdio --dsos comal-run
 
 ---
 
+## Next Up (December 2026)
+
+1. **COMAL input in the terminal.** Remove the separate input line from the console panel, so COMAL works like CP/M programs do.
+   - `INPUT` is typed in the terminal, at the cursor. Only `readLine()` in the IDE's `QtIO` is affected, not the interpreter.
+   - Direct commands are typed at a `>` prompt in the terminal when nothing is running, with up/down for history.
+   - Needs a small line editor: left/right, Home/End, Backspace, Delete, paste, and UTF-8 letters such as æøå.
+   - Messages such as `--- RUN ---` must not land inside a half-typed command. Test Stop and Break during `INPUT`.
+   - Make `KEY$` and `INKEY$` (tokens `_KEY`, `_INKEY`) read the keyboard; both are stubs that return an empty string (`builtins.cpp`). Needs a new `IOInterface` call.
+   - Not included: a Commodore-style full-screen editor.
+2. **Fluidsynth instability.** `test_sound_engine` crashes in about half of its runs (SIGSEGV or SIGABRT).
+   - The backtrace shows heap corruption found in `delete_fluid_synth`, called from `destroySynthPlayer` in `Engine::stopImpl`.
+   - Not yet investigated. Start with a run under AddressSanitizer or valgrind, and check whether a playback thread still uses the synth
+     when it is deleted.
+
+---
+
 ## Near-Term Priorities (Ordered)
 
 1. Continue runtime hotspot reduction (symbol lookup caching and expression path optimizations).
