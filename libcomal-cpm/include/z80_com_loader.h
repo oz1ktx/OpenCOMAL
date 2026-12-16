@@ -14,6 +14,8 @@ struct Z80ComImage {
     static constexpr std::uint16_t kBdosVectorAddress = 0x0005;
     static constexpr std::uint16_t kBdosEntryAddress = 0xF000;
     static constexpr std::uint16_t kDefaultDmaAddress = 0x0080;
+    static constexpr std::uint16_t kCcpAddress = 0xE800;   // only used by the command prompt
+    static constexpr std::uint16_t kCcpSize = kBdosEntryAddress - kCcpAddress;
 
     // BIOS jump table: 17 JP instructions on a page boundary, as programs that
     // replace the low byte of the word at 0001h expect. Each JP leads to its own
@@ -27,6 +29,10 @@ struct Z80ComImage {
     std::uint16_t dmaAddress{kDefaultDmaAddress};
     std::size_t imageSize{0};
 };
+
+/// Write the jumps at 0000h and 0005h and the BIOS jump table. The rest of
+/// memory is left alone, so this also serves as the warm boot repair.
+void writeCpmVectors(std::array<std::uint8_t, Z80ComImage::kMemorySize>& memory);
 
 bool loadZ80ComImage(const std::string& filePath,
                      Z80ComImage& outImage,

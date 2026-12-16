@@ -110,6 +110,10 @@ struct BiosTraceEvent {
 };
 
 struct RunRequest {
+    /// Start the CP/M command prompt (the CCP) instead of a program. Warm
+    /// boots return to the prompt; its EXIT command ends the run.
+    /// programPath is not used, and hostDirectory defaults to the working directory.
+    bool commandPrompt{false};
     QString programPath;
     QString sourceText;
     bool hasSourceText{false};

@@ -18,7 +18,7 @@ Run them with `build/libcomal-cpm/cpm-run` (`-t` traces BDOS and BIOS calls, wit
 | Program | Try it with | Status |
 |---|---|---|
 | `DUMP.COM` | `DUMP TEST.TXT` | ✅ hex dump; no argument reports the missing file |
-| `SUBMIT.COM` | `SUBMIT X` | ✅ reports the missing `.SUB` file (there is no CCP to run the `$$$.SUB` it makes) |
+| `SUBMIT.COM` | `SUBMIT X` | ✅ reports the missing `.SUB` file here; run from the command prompt, it runs the job (`cpm_ccp_submit`) |
 | `DDT.COM` | `DDT DUMP.COM`, then `D100,10F`, `G0` | ✅ loads, dumps and exits |
 | `ASM.COM` + `LOAD.COM` | `ASM HELLO`, `LOAD HELLO`, `HELLO` | ✅ assembles `HELLO.ASM` into `.HEX`/`.PRN`, loads it into `HELLO.COM`, which runs |
 | `PIP.COM` | `PIP COPY.TXT=TEST.TXT`, `PIP B:=*.TXT` | ✅ copies, including wildcards and drive B: |

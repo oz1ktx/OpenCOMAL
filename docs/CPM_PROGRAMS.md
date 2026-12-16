@@ -9,21 +9,56 @@ and Turbo Pascal 3.01A. See [tests/cpm/README.md](../tests/cpm/README.md) for th
 ## In the IDE
 
 1. Open the `.COM` file. The editor shows its contents as a hex dump.
-2. Click **Run** in the toolbar, or choose Program → Run.
+2. Click **Run** in the toolbar, or press F5.
 3. Type in the Console. While the program runs, the Console is its screen and keyboard, at least 80×24 characters.
-4. Leave the program with its own quit command, or click **Stop**.
+4. Leave the program with its own quit command, or press Shift+F5 (**Stop**).
 
 While the program runs and the Console has focus, Ctrl+letter goes to the program. Ctrl+S, for example, does not save your file.
 Click in the editor to get the IDE shortcuts back.
 
 You can change the font and colours under Settings, in the Output Panel group. `GreenOnBlack` looks like an old phosphor screen.
 
-The IDE cannot pass arguments to a program, such as the file names in `PIP COPY.TXT=TEST.TXT`. Use `cpm-run` for that.
+To give a program arguments, start it from the CP/M command prompt.
+
+## The CP/M command prompt
+
+Choose Program → CP/M Command Prompt in the IDE, or run `cpm-run` without a program name. This starts the original
+Digital Research command processor (the CCP):
+
+```
+A>DIR
+A: PIP      COM : STAT     COM : TEST     TXT
+A>PIP COPY.TXT=TEST.TXT
+A>TYPE COPY.TXT
+```
+
+When a program ends, you are back at the prompt.
+
+| Command | What it does |
+|---|---|
+| `DIR`, `DIR *.TXT` | List files |
+| `TYPE FILE.TXT` | Show a text file |
+| `REN NEW.TXT=OLD.TXT` | Rename a file (the new name comes first) |
+| `ERA FILE.TXT` | Delete a file |
+| `SAVE 4 PROG.COM` | Save 4 pages (1K) of memory from `0100h` to a file |
+| `B:` | Change to drive B: |
+| `USER 1` | Change user number (all users see the same files) |
+| `NAME arguments` | Run `NAME.COM` |
+| `EXIT` | Leave the prompt. This one is an OpenCOMAL addition |
+
+**`ERA` deletes the real files on your computer**, and there is no undo. `ERA *.*` asks first, but patterns such as `ERA *.TXT` do not.
+
+Drive A: is chosen as described under [Files and drives](#files-and-drives). If the IDE has neither a drive setting nor an
+open file, it asks for a folder.
+
+Other commands are programs and must be on the drive. The original `PIP`, `STAT`, `ED`, `ASM`, `LOAD`, `DDT`, `DUMP` and `SUBMIT` are in
+`tests/cpm/cpm22`. Copy them to your own folder to use them. `SUBMIT` runs a list of commands from a `.SUB` file.
 
 ## From the command line
 
 ```bash
-build/libcomal-cpm/cpm-run PROGRAM.COM [ARGUMENTS...]
+build/libcomal-cpm/cpm-run                                # command prompt, A: is the current folder
+build/libcomal-cpm/cpm-run PROGRAM.COM [ARGUMENTS...]     # one program
 ```
 
 Arguments work as they do at the CP/M `A>` prompt:
@@ -34,18 +69,19 @@ build/libcomal-cpm/cpm-run -d tests/cpm tests/cpm/cpm22/DUMP.COM TEST.TXT
 
 | Option | Meaning |
 |---|---|
-| `-d DIR` | Use `DIR` as drive A: (default: the program's folder) |
+| `-d DIR` | Use `DIR` as drive A: (default: the program's folder, or the current folder for the prompt) |
 | `-i TEXT` | Type `TEXT` instead of reading the keyboard; `\r` is Return, `\xHH` is any character |
 | `-m N` | Stop after `N` instructions |
 | `-t` | Log every BDOS and BIOS call |
 
-Ctrl+C and Ctrl+Z act on `cpm-run` itself, so editors that use those keys work better in the IDE.
+With a single program, Ctrl+C and Ctrl+Z act on `cpm-run` itself, so start editors that use those keys from the prompt.
+There they go to CP/M, and Ctrl+\ kills `cpm-run` if a program hangs.
 
 ## Files and drives
 
 CP/M drives are ordinary folders on your computer:
 
-- **A:** is the folder the program is in. To use another folder for all programs, set it in the IDE under
+- **A:** is the folder of the program or file you have open. To use another folder for all programs, set it in the IDE under
   Settings → CP/M Drive Mapping, or with `cpm-run -d`.
 - **B:** to **P:** are subfolders of that folder named `B` to `P`, if they exist.
 
@@ -114,7 +150,7 @@ message:
 
 - Program → Assemble builds without running. Errors and the listing are shown in the assembly output panel.
 - Program → Toggle Breakpoint (F9) marks a line. The program pauses there, and the Debug panel shows registers, flags, memory
-  and disassembly. Use the toolbar buttons to step or continue.
+  and disassembly. Step with F10 or F11, and continue with F5.
 - `cpm-run` accepts source files too.
 
 ## What works and what does not
@@ -125,11 +161,12 @@ message:
 | BIOS | Console calls work. The printer and punch discard output, and the reader is always empty |
 | Disk sectors | Reading and writing them directly returns an error, because drives are folders. Disk repair and format tools will not work |
 | Disk images | Not supported. Extract the files to a folder first |
-| `A>` prompt | None: start each program from the IDE or `cpm-run` |
+| `A>` prompt | The original CP/M 2.2 CCP, plus `EXIT` |
 | User areas | All users see the same files |
 | Hardware ports | Not emulated, so programs written for one particular computer's hardware will not work |
 | Speed | As fast as your computer allows. Games and delays may run too fast |
 
-Memory: programs load at `0100h` and can use memory up to `F000h`, where the system starts.
+Memory: programs load at `0100h` and can use memory up to `F000h`, where the system starts. From the prompt, a program
+file can be at most 57K, because the CCP is at `E800h` while it loads. The program may overwrite it afterwards.
 
 For how it works inside, see [libcomal-cpm/README.md](../libcomal-cpm/README.md).

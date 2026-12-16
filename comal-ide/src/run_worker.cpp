@@ -378,7 +378,8 @@ void RunWorker::run()
                           {},
                           [this](const QString& output) { queueZ80Output(output); },
                           language_ == LanguageId::Z80Assembly ? this : nullptr,
-                          language_ == LanguageId::Z80Assembly ? this : nullptr});
+                          language_ == LanguageId::Z80Assembly ? this : nullptr,
+                          cpmPrompt_});
 
     flushZ80Output();   // everything the program printed comes before finished()
 

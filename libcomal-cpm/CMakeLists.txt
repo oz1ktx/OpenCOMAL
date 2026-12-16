@@ -5,6 +5,13 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Core)
 
+# Digital Research's CCP (command prompt), embedded as a byte array.
+set(CCP_BINARY ${CMAKE_CURRENT_SOURCE_DIR}/ccp/CCP.BIN)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CCP_BINARY})
+file(READ ${CCP_BINARY} CCP_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," CCP_BYTES "${CCP_HEX}")
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ccp_image.inc CONTENT "@CCP_BYTES@\n" @ONLY)
+
 add_library(comal-cpm STATIC
     src/comal_cpm_backend.cpp
     src/z80_com_loader.cpp
@@ -14,6 +21,7 @@ add_dependencies(comal-cpm sjasmplus)
 
 target_include_directories(comal-cpm
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
+    PRIVATE ${CMAKE_CURRENT_BINARY_DIR}
 )
 
 target_compile_definitions(comal-cpm PRIVATE
@@ -52,7 +60,8 @@ add_cpm_program_test(cpm_bbcbasic_print "42"
     -m 50000000 -i "PRINT 6*7\\r*BYE\\r" ${CPM_FIXTURES}/bbcbasic/BBCBASIC.COM)
 
 # Scenarios that write files: each runs in a fresh temporary drive folder.
-foreach(scenario asm_load pip_copy stat_files ed_insert bbcbasic_files)
+foreach(scenario asm_load pip_copy stat_files ed_insert bbcbasic_files
+        ccp_builtins ccp_programs ccp_submit ccp_bad_drive ccp_rebuild)
     add_test(NAME cpm_${scenario}
              COMMAND bash ${CPM_FIXTURES}/run_scenario.sh $<TARGET_FILE:cpm-run> ${scenario})
     set_tests_properties(cpm_${scenario} PROPERTIES TIMEOUT 60)

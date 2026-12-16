@@ -6,15 +6,13 @@
 #include <vector>
 
 namespace comal::cpm {
-namespace {
 
-void initializeCpmVectors(Z80ComImage& image)
+void writeCpmVectors(std::array<std::uint8_t, Z80ComImage::kMemorySize>& memory)
 {
-    image.memory.fill(0);
-    const auto putJump = [&image](std::size_t address, int target) {
-        image.memory[address] = 0xC3;
-        image.memory[address + 1] = static_cast<std::uint8_t>(target & 0xFF);
-        image.memory[address + 2] = static_cast<std::uint8_t>((target >> 8) & 0xFF);
+    const auto putJump = [&memory](std::size_t address, int target) {
+        memory[address] = 0xC3;
+        memory[address + 1] = static_cast<std::uint8_t>(target & 0xFF);
+        memory[address + 2] = static_cast<std::uint8_t>((target >> 8) & 0xFF);
     };
 
     putJump(Z80ComImage::kWarmBootAddress, Z80ComImage::kBiosAddress + 3);   // BIOS WBOOT
@@ -23,11 +21,9 @@ void initializeCpmVectors(Z80ComImage& image)
     for (int function = 0; function < Z80ComImage::kBiosFunctionCount; ++function) {
         putJump(static_cast<std::size_t>(Z80ComImage::kBiosAddress + 3 * function),
                 Z80ComImage::kBiosTrapAddress + function);
-        image.memory[static_cast<std::size_t>(Z80ComImage::kBiosTrapAddress + function)] = 0xC9;   // RET
+        memory[static_cast<std::size_t>(Z80ComImage::kBiosTrapAddress + function)] = 0xC9;   // RET
     }
 }
-
-} // namespace
 
 bool loadZ80ComImage(const std::string& filePath,
                      Z80ComImage& outImage,
@@ -59,7 +55,8 @@ bool loadZ80ComImage(const std::string& filePath,
         return false;
     }
 
-    initializeCpmVectors(outImage);
+    outImage.memory.fill(0);
+    writeCpmVectors(outImage.memory);
     outImage.entryPoint = Z80ComImage::kLoadAddress;
     outImage.dmaAddress = Z80ComImage::kDefaultDmaAddress;
     outImage.imageSize = bytes.size();
