@@ -12,7 +12,7 @@ They are test fixtures and are not shipped with OpenCOMAL.
 
 ## Status
 
-Run them with `build/libcomal-cpm/cpm-run` (`-t` traces BDOS calls, with FCB contents). Each ✅ has a CTest:
+Run them with `build/libcomal-cpm/cpm-run` (`-t` traces BDOS and BIOS calls, with FCB contents). Each ✅ has a CTest:
 `cpm_*` in `libcomal-cpm/CMakeLists.txt`. The ones that write files run through `run_scenario.sh` in a temporary folder.
 
 | Program | Try it with | Status |
@@ -32,4 +32,10 @@ Notes:
   `E5` filler bytes. ASM reports the undefined labels (`U`) exactly as real CP/M would. `HELLO.ASM` is a clean source for the ASM test.
 - CP/M files are whole 128-byte records, so copies of `TEST.TXT` (26 bytes) come out as 128 bytes padded with `^Z`.
 - Drives: A: is the drive folder. B: to P: are subfolders named `B` to `P` inside it, when they exist.
-- None of these programs call the BIOS directly. There is no BIOS jump table yet (the word at `0001h` points to `0000h`), and commercial programs will need one.
+- None of these programs call the BIOS directly. The BIOS jump table is covered by `test_bios_jump_table` in
+  `comal-ide/tests/test_z80_backend_bdos.cpp`. Microsoft BASIC-80 5.21 (not included: proprietary) has been checked by hand, and copies
+  the console entries out of the table.
+- Turbo Pascal 3.01A (not included: proprietary) has also been checked by hand in the IDE: editor, compile to memory and to `.COM`,
+  and its MicroCalc demo. Install it with `TINST`: screen type 6 (ANSI), then under Command installation the arrow keys as `ESC [ A`
+  to `ESC [ D`. Home is `ESC [ H`, End is `ESC [ F` and Backspace is `^H`. It stores at most three characters per key, so
+  PgUp, PgDn, Ins and Del (four characters) cannot be installed; use `^R`, `^C`, `^V` and `^G`.

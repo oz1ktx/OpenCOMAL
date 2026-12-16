@@ -13,6 +13,7 @@
 #include "language_profile.h"
 #include "language_backend.h"
 
+class QTimer;
 namespace comal::runtime { class Interpreter; }
 namespace comal::graphics { class Scene; }
 class QtIO;
@@ -142,6 +143,11 @@ private:
                           int sourceLine,
                           const Z80DebugSnapshot& snapshot) override;
     void resetZ80ExecutionState();
+
+    // Z80 console output is batched: a full-screen program sends thousands of
+    // single characters, and one GUI event for each would starve the GUI.
+    void queueZ80Output(const QString &text);   // worker thread; waits when the buffer is full
+    void flushZ80Output();                      // any thread
     // IBackendConsoleInput, called on the worker thread by the Z80 backend.
     bool keyAvailable() override;
     std::optional<std::uint8_t> readKey() override;
@@ -165,6 +171,10 @@ private:
     bool z80Paused_{false};
     bool z80AllowOneInstruction_{false};
     std::deque<std::uint8_t> z80Keys_;   // guarded by z80DebugMutex_
+    QTimer *z80OutputTimer_;             // GUI thread, active while a Z80 program runs
+    std::mutex z80OutputMutex_;
+    std::condition_variable z80OutputCv_;
+    QString z80Output_;                  // guarded by z80OutputMutex_
     int z80PausedLine_{0};
     std::uint16_t z80PausedAddress_{0};
     std::optional<std::uint16_t> z80SkipBreakpointAddress_;

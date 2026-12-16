@@ -4,6 +4,7 @@
 #include "comal_interpreter.h"
 #include "comal_error.h"
 #include "comal_scene_model.h"
+#include <QTimer>
 #include <QVariantMap>
 #include <algorithm>
 #include <cctype>
@@ -12,6 +13,11 @@
 using namespace comal::runtime;
 
 namespace {
+
+// 4K characters (two full screens) every 10 ms is faster than anyone can
+// read, slow enough for the terminal widget, and keeps Stop responsive.
+constexpr int kZ80OutputIntervalMs = 10;
+constexpr qsizetype kZ80OutputBufferSize = 4096;
 
 QString formatHex(std::uint16_t value, int width)
 {
@@ -93,7 +99,16 @@ RunWorker::RunWorker(QObject *parent)
     : QThread(parent)
     , interp_(std::make_unique<Interpreter>())
     , io_(new QtIO)          // will be owned by Interpreter via unique_ptr
+    , z80OutputTimer_(new QTimer(this))
 {
+    z80OutputTimer_->setInterval(kZ80OutputIntervalMs);
+    connect(z80OutputTimer_, &QTimer::timeout, this, &RunWorker::flushZ80Output);
+    connect(this, &QThread::started, this, [this]() {
+        if (language_ == LanguageId::Z80Assembly && isRunning())
+            z80OutputTimer_->start();
+    });
+    connect(this, &QThread::finished, z80OutputTimer_, &QTimer::stop);
+
     // Hand the QtIO to the internal interpreter (transfers ownership)
     interp_->setIO(std::unique_ptr<IOInterface>(io_));
 
@@ -220,6 +235,10 @@ void RunWorker::requestStop()
             z80Paused_ = false;
         }
         z80DebugCv_.notify_all();
+        {
+            std::lock_guard<std::mutex> lock(z80OutputMutex_);
+        }
+        z80OutputCv_.notify_all();
         return;
     }
 
@@ -242,6 +261,29 @@ void RunWorker::provideZ80Keys(const QByteArray &keys)
         }
     }
     z80DebugCv_.notify_all();
+}
+
+void RunWorker::queueZ80Output(const QString &text)
+{
+    std::unique_lock<std::mutex> lock(z80OutputMutex_);
+    z80OutputCv_.wait(lock, [this] {
+        return z80Output_.size() < kZ80OutputBufferSize || z80StopRequested_.load(std::memory_order_acquire);
+    });
+    z80Output_ += text;
+}
+
+void RunWorker::flushZ80Output()
+{
+    {
+        // Emitting under the lock keeps batches in order between the timer
+        // and the final flush; receivers must not wait for the worker.
+        std::lock_guard<std::mutex> lock(z80OutputMutex_);
+        if (z80Output_.isEmpty()) {
+            return;
+        }
+        emit z80RuntimeOutput(std::exchange(z80Output_, QString()));
+    }
+    z80OutputCv_.notify_all();
 }
 
 void RunWorker::requestBreak()
@@ -334,9 +376,11 @@ void RunWorker::run()
     const BackendRunResult result = backend->run(
         BackendRunContext{getInterp(), source_, true, directCmd_, programPath_, cpmDrivePath_,
                           {},
-                          [this](const QString& output) { emit z80RuntimeOutput(output); },
+                          [this](const QString& output) { queueZ80Output(output); },
                           language_ == LanguageId::Z80Assembly ? this : nullptr,
                           language_ == LanguageId::Z80Assembly ? this : nullptr});
+
+    flushZ80Output();   // everything the program printed comes before finished()
 
     // Emit assembly signals if assembly was attempted (Z80 only)
     if (result.assemblyAttempted) {

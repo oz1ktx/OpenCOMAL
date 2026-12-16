@@ -15,6 +15,13 @@ struct Z80ComImage {
     static constexpr std::uint16_t kBdosEntryAddress = 0xF000;
     static constexpr std::uint16_t kDefaultDmaAddress = 0x0080;
 
+    // BIOS jump table: 17 JP instructions on a page boundary, as programs that
+    // replace the low byte of the word at 0001h expect. Each JP leads to its own
+    // one-byte trap address, so programs may also copy the targets out of the table.
+    static constexpr std::uint16_t kBiosAddress = 0xFA00;
+    static constexpr std::uint16_t kBiosTrapAddress = kBiosAddress + 0x80;
+    static constexpr int kBiosFunctionCount = 17;
+
     std::array<std::uint8_t, kMemorySize> memory{};
     std::uint16_t entryPoint{kLoadAddress};
     std::uint16_t dmaAddress{kDefaultDmaAddress};
@@ -24,6 +31,6 @@ struct Z80ComImage {
 bool loadZ80ComImage(const std::string& filePath,
                      Z80ComImage& outImage,
                      std::string& error,
-                     std::size_t maxProgramBytes = Z80ComImage::kMemorySize - Z80ComImage::kLoadAddress);
+                     std::size_t maxProgramBytes = Z80ComImage::kBdosEntryAddress - Z80ComImage::kLoadAddress);
 
 } // namespace comal::cpm

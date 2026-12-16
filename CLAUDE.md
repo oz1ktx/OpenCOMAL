@@ -49,7 +49,10 @@ bash tests/run_tests.sh                               # COMAL program tests only
   and BDOS is trapped when the CPU fetches `F000h` (so programs like DDT can redirect `0005h`).
   The command tail is at `0080h` (also the default DMA), and the default FCBs are at `005Ch`/`006Ch` (`RunRequest::commandTail`).
 - BDOS: all CP/M 2.2 functions 0–40 are implemented, plus 45 (CP/M 3, no-op) and 248 (RunCPM ms timer).
-  Results follow CP/M 2.2: A=L, B=H. An unsupported call stops the run with its number. There is no BIOS jump table yet.
+  Results follow CP/M 2.2: A=L, B=H. An unsupported call stops the run with its number.
+- BIOS: the CP/M 2.2 jump table (17 entries) is at `FA00h`, and `0001h` points to its WBOOT entry (`FA03h`). Each entry is a real
+  `JP` to its own trap address (`FA80h`+n), because some programs (MBASIC) copy the targets. Console calls work, list/punch/reader
+  are dummies, and sector READ/WRITE return an error. `0000h` is not trapped, so programs can install their own warm boot handler.
 - Files: drive A: is the host drive folder, and B:–P: are subfolders named `B`–`P` when present. Every FCB call
   works on the host file named in the FCB, at the record given by the FCB's own s2/ex/cr (or r0–r2). No per-FCB
   state is kept. Names are matched case-insensitively, and new files are created upper-case. Search
@@ -59,6 +62,9 @@ bash tests/run_tests.sh                               # COMAL program tests only
   the run). In the IDE, `RunWorker` implements it with a key queue filled from the console terminal
   (`DirectCommandPanel::programKeys`, from QTermWidget's `sendData` in teletype mode, so there is no local echo; BDOS echoes).
   The old `consoleInput` string and `consoleInputProvider` are adapted to it for tests and headless callers.
+- The console terminal (qtermwidget) interprets VT100/ANSI codes. While a Z80 program runs it is at least 80x24, a bare LF is not
+  turned into CR LF, and Ctrl+letter goes to the program instead of the menu shortcuts. `DirectCommandPanel` must never block when
+  writing to the pty: the widget reads it on the same (GUI) thread. `RunWorker` batches Z80 output and waits when the GUI falls behind.
 - `comal-ide` must be built position-independent (`CMAKE_POSITION_INDEPENDENT_CODE`). Without it, pointer-to-member
   `connect()` to qtermwidget signals fails silently. `test_z80_terminal_keyboard` (offscreen, QTest) covers this.
 - Files: FCB/DMA operations on the host filesystem. The drive defaults to the program's

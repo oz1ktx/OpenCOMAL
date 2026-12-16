@@ -11,13 +11,20 @@ namespace {
 void initializeCpmVectors(Z80ComImage& image)
 {
     image.memory.fill(0);
-    image.memory[0x0000] = 0xC3;
-    image.memory[0x0001] = 0x00;
-    image.memory[0x0002] = 0x00;
+    const auto putJump = [&image](std::size_t address, int target) {
+        image.memory[address] = 0xC3;
+        image.memory[address + 1] = static_cast<std::uint8_t>(target & 0xFF);
+        image.memory[address + 2] = static_cast<std::uint8_t>((target >> 8) & 0xFF);
+    };
 
-    image.memory[0x0005] = 0xC3;
-    image.memory[0x0006] = static_cast<std::uint8_t>(Z80ComImage::kBdosEntryAddress & 0x00FF);
-    image.memory[0x0007] = static_cast<std::uint8_t>((Z80ComImage::kBdosEntryAddress >> 8) & 0x00FF);
+    putJump(Z80ComImage::kWarmBootAddress, Z80ComImage::kBiosAddress + 3);   // BIOS WBOOT
+    putJump(Z80ComImage::kBdosVectorAddress, Z80ComImage::kBdosEntryAddress);
+
+    for (int function = 0; function < Z80ComImage::kBiosFunctionCount; ++function) {
+        putJump(static_cast<std::size_t>(Z80ComImage::kBiosAddress + 3 * function),
+                Z80ComImage::kBiosTrapAddress + function);
+        image.memory[static_cast<std::size_t>(Z80ComImage::kBiosTrapAddress + function)] = 0xC9;   // RET
+    }
 }
 
 } // namespace
@@ -45,7 +52,7 @@ bool loadZ80ComImage(const std::string& filePath,
         return false;
     }
 
-    const std::size_t hardLimit = Z80ComImage::kMemorySize - Z80ComImage::kLoadAddress;
+    const std::size_t hardLimit = Z80ComImage::kBdosEntryAddress - Z80ComImage::kLoadAddress;
     const std::size_t allowedSize = std::min(maxProgramBytes, hardLimit);
     if (bytes.size() > allowedSize) {
         error = "Program exceeds allowed TPA size";

@@ -846,7 +846,8 @@ void test_run_ends_when_console_input_runs_out(const std::filesystem::path& dir)
 // Assemble Z80 source with sjasmplus and run it with the given drive folder.
 comal::cpm::RunResult runAsm(const std::filesystem::path& asmPath,
                              const std::string& source,
-                             const std::filesystem::path& driveDir)
+                             const std::filesystem::path& driveDir,
+                             const std::string& consoleInput = {})
 {
     if (!writeTextFile(asmPath, source)) {
         comal::cpm::RunResult failed;
@@ -857,6 +858,7 @@ comal::cpm::RunResult runAsm(const std::filesystem::path& asmPath,
     comal::cpm::RunRequest request;
     request.programPath = QString::fromStdString(asmPath.string());
     request.hostDirectory = QString::fromStdString(driveDir.string());
+    request.consoleInput = QString::fromStdString(consoleInput);
     return comal::cpm::Z80CpmBackend().run(request);
 }
 
@@ -961,6 +963,64 @@ putc:   ld e,a : ld c,2 : jp bdos
     PASS();
 }
 
+void test_bios_jump_table(const std::filesystem::path& dir)
+{
+    TEST(bios_jump_table);
+
+    // Reaches the BIOS the two ways programs do: by replacing the low byte of
+    // the address at 0001h, and by copying a JP target out of the table.
+    const std::string source = R"(
+    ORG $0100
+    ld a,6 : call bios : or a : jr z,fail       ; CONST: a key is waiting
+    ld a,9 : call bios : ld c,a                 ; CONIN: no echo
+    ld a,12 : call bios                         ; CONOUT
+    ld a,9 : call bios
+    ld a,6 : call bios : or a : jr nz,fail      ; input used up
+    ld hl,(1) : ld de,10 : add hl,de            ; target of CONOUT's JP
+    ld e,(hl) : inc hl : ld d,(hl) : ex de,hl
+    ld (conout+1),hl
+    ld c,'!' : call conout
+    ld c,0 : ld a,27 : call bios                ; SELDSK A: -> DPH
+    ld de,10 : add hl,de
+    ld e,(hl) : inc hl : ld d,(hl) : ex de,hl   ; DPB
+    inc hl : inc hl : ld a,(hl) : add a,'0' : ld c,a : call conout
+    ld c,15 : ld a,27 : call bios               ; SELDSK P: -> 0, no such drive
+    ld a,h : or l : jr nz,fail
+    ld a,39 : call bios : or a : jr z,fail      ; READ: no sectors on a host folder
+    ld c,'K' : call conout
+    jp 0
+fail: ld c,'F' : ld a,12 : call bios : jp 0
+conout: jp 0
+bios:   ld hl,(1) : ld l,a : jp (hl)            ; A = offset in the table
+)";
+
+    const auto result = runAsm(dir / "biostest.asm", source, dir, "XY");
+    ASSERT_TRUE(result.ok, "BIOS test run failed: " + result.errorMessage.toStdString());
+    ASSERT_TRUE(result.z80RuntimeOutput.toStdString() == "X!4K",
+                "unexpected BIOS test output: '" + result.z80RuntimeOutput.toStdString() + "'");
+    PASS();
+}
+
+void test_program_can_intercept_warm_boot(const std::filesystem::path& dir)
+{
+    TEST(program_can_intercept_warm_boot);
+
+    const std::string source = R"(
+    ORG $0100
+    ld hl,handler : ld (1),hl
+    jp 0
+handler:
+    ld e,'W' : ld c,2 : call 5
+    ld c,0 : call 5
+)";
+
+    const auto result = runAsm(dir / "wboottest.asm", source, dir);
+    ASSERT_TRUE(result.ok, "warm boot test run failed: " + result.errorMessage.toStdString());
+    ASSERT_TRUE(result.z80RuntimeOutput.toStdString() == "W",
+                "unexpected warm boot output: '" + result.z80RuntimeOutput.toStdString() + "'");
+    PASS();
+}
+
 } // namespace
 
 int main()
@@ -989,6 +1049,8 @@ int main()
     test_run_ends_when_console_input_runs_out(tmpDir);
     test_bdos_file_write_search_rename_delete(tmpDir);
     test_bdos_disk_information(tmpDir);
+    test_bios_jump_table(tmpDir);
+    test_program_can_intercept_warm_boot(tmpDir);
 
     std::cout << "Passed: " << gPassed << " Failed: " << gFailed << "\n";
     return gFailed == 0 ? 0 : 1;

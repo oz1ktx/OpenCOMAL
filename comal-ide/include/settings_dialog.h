@@ -3,6 +3,7 @@
 #include <QFont>
 #include <QString>
 
+class QComboBox;
 class QFontComboBox;
 class QSpinBox;
 class QPushButton;
@@ -22,6 +23,7 @@ public:
 
 signals:
     void fontsApplied(const QFont &editorFont, const QFont &outputFont);
+    void colorSchemeApplied(const QString &name);
 
 private slots:
     void onApply();
@@ -45,6 +47,7 @@ private:
     QFontComboBox *outputFontCombo_;
     QSpinBox      *outputFontSizeSpinBox_;
     QFont         outputFont_;
+    QComboBox     *colorSchemeCombo_;
 
     // CP/M drive mapping
     QLineEdit     *cpmDrivePathEdit_;

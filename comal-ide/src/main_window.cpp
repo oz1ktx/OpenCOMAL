@@ -975,6 +975,8 @@ void MainWindow::onSettings()
             directCommand_->applyFont(outputFont);
     });
 
+    connect(dialog, &SettingsDialog::colorSchemeApplied, directCommand_, &DirectCommandPanel::applyColorScheme);
+
     if (dialog->exec() == QDialog::Accepted) {
         applyFontSettingsFromDialog(dialog);
     }
@@ -1044,6 +1046,7 @@ void MainWindow::restoreWindowState()
     if (directCommand_) {
         QFont outputFont(outputFontFamily, outputFontSize);
         directCommand_->applyFont(outputFont);
+        directCommand_->applyColorScheme(fontSettings.value("OutputPanel/ColorScheme").toString());
     }
 }
 

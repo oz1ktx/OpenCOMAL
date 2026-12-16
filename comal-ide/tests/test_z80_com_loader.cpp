@@ -39,7 +39,7 @@ void test_low_memory_vectors(const std::filesystem::path &fixturePath)
     const bool ok = loadZ80ComImage(fixturePath.string(), image, error);
     ASSERT_TRUE(ok, error);
     ASSERT_TRUE(image.memory[0x0000] == 0xC3, "warm boot vector opcode mismatch");
-    ASSERT_TRUE(image.memory[0x0001] == 0x00 && image.memory[0x0002] == 0x00,
+    ASSERT_TRUE(image.memory[0x0001] == 0x03 && image.memory[0x0002] == 0xFA,
                 "warm boot vector target mismatch");
     ASSERT_TRUE(image.memory[0x0005] == 0xC3, "BDOS vector opcode mismatch");
     ASSERT_TRUE(image.memory[0x0006] == 0x00 && image.memory[0x0007] == 0xF0,

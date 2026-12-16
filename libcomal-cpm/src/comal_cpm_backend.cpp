@@ -93,6 +93,7 @@ struct Z80Machine {
     IConsoleInput* consoleInput{nullptr};
     std::function<void(const std::string&)> consoleOutputSink;
     std::function<void(const BdosTraceEvent&)> bdosTrace;
+    std::function<void(const BiosTraceEvent&)> biosTrace;
     int consoleColumn{0};
     std::filesystem::path hostBaseDir;
     std::uint16_t dmaAddress{Z80ComImage::kDefaultDmaAddress};
@@ -402,6 +403,9 @@ constexpr int kFcbR0 = 33;
 // entry (outside the TPA): 2K blocks, 4096 blocks (8 MB), 1024 directory entries.
 constexpr std::uint16_t kDpbAddress = Z80ComImage::kBdosEntryAddress + 0x10;
 constexpr std::uint16_t kAllocVectorAddress = Z80ComImage::kBdosEntryAddress + 0x100;
+// Disk parameter header and directory buffer handed out by BIOS SELDSK.
+constexpr std::uint16_t kDphAddress = Z80ComImage::kBiosAddress + 0xA0;
+constexpr std::uint16_t kDirectoryBufferAddress = Z80ComImage::kBiosAddress + 0x100;
 constexpr std::uint32_t kBlockSize = 2048;
 constexpr std::uint32_t kDiskBlocks = 4096;
 constexpr std::uint32_t kDirectoryEntries = 1024;
@@ -902,12 +906,12 @@ std::uint16_t bdosDiskParameterBlock(Z80Machine& machine)
     return kDpbAddress;
 }
 
-/// BDOS 27: allocation bit map (bit set = block used) for the current drive,
-/// derived from the host file sizes.
-std::uint16_t bdosAllocationVector(Z80Machine& machine)
+/// Allocation bit map (bit set = block used) for a drive, derived from the
+/// host file sizes (BDOS 27 and BIOS SELDSK).
+std::uint16_t bdosAllocationVector(Z80Machine& machine, int drive)
 {
     std::uint32_t used = kDirectoryBlocks;
-    if (const auto dir = driveDirectory(machine, machine.currentDrive)) {
+    if (const auto dir = driveDirectory(machine, drive)) {
         std::error_code ec;
         for (std::filesystem::directory_iterator it(*dir, ec), end; !ec && it != end; it.increment(ec)) {
             if (it->is_regular_file(ec) && hostNameToField(it->path().filename().string())) {
@@ -1122,7 +1126,7 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
         machine.dmaAddress = de;
         break;
     case 27:
-        outcome.result = bdosAllocationVector(machine);
+        outcome.result = bdosAllocationVector(machine, machine.currentDrive);
         outcome.wordResult = true;
         break;
     case 28:  // write protect disk: host folders stay writable
@@ -1246,6 +1250,99 @@ void dispatchBdos(Z80Machine& machine)
     }
 }
 
+/// BIOS SELDSK: the disk parameter header for a drive, or 0 if it has no host folder.
+std::uint16_t biosSelectDisk(Z80Machine& machine, std::uint8_t drive)
+{
+    if (!driveDirectory(machine, drive)) {
+        return 0;
+    }
+    const auto putWord = [&](std::uint32_t addr, std::uint16_t value) {
+        mem(machine, addr) = static_cast<std::uint8_t>(value & 0xFF);
+        mem(machine, addr + 1) = static_cast<std::uint8_t>(value >> 8);
+    };
+    for (std::uint32_t i = 0; i < 16; ++i) {   // no sector translation, no checksum vector
+        mem(machine, kDphAddress + i) = 0;
+    }
+    putWord(kDphAddress + 8, kDirectoryBufferAddress);
+    putWord(kDphAddress + 10, bdosDiskParameterBlock(machine));
+    putWord(kDphAddress + 14, bdosAllocationVector(machine, drive));
+    return kDphAddress;
+}
+
+/// The CP/M 2.2 BIOS functions, by jump table index. Console, list, punch
+/// and reader work; raw sector access reports an error, because the drives
+/// are host folders and have no sectors.
+void handleBios(Z80Machine& machine, int function)
+{
+    Z80& cpu = *machine.cpu;
+    const std::uint8_t c = Z80_C(cpu);
+
+    switch (function) {
+    case 0:   // BOOT
+    case 1:   // WBOOT
+        stopMachine(machine, Z80ExitReason::WarmBoot);
+        break;
+    case 2:   // CONST
+        Z80_A(cpu) = consoleKeyAvailable(machine) ? 0xFF : 0x00;
+        break;
+    case 3:   // CONIN: waits, no echo
+        Z80_A(cpu) = readConsoleKey(machine).value_or(0);
+        break;
+    case 4:   // CONOUT: no TAB expansion
+        appendConsoleOutput(machine, static_cast<char>(c));
+        break;
+    case 5:   // LIST: no printer attached
+    case 6:   // PUNCH: no punch attached
+        break;
+    case 7:   // READER: end of file
+        Z80_A(cpu) = 0x1A;
+        break;
+    case 8:   // HOME
+    case 10:  // SETTRK
+    case 11:  // SETSEC
+        break;
+    case 9:   // SELDSK
+        Z80_HL(cpu) = biosSelectDisk(machine, c);
+        break;
+    case 12:  // SETDMA
+        machine.dmaAddress = Z80_BC(cpu);
+        break;
+    case 13:  // READ
+    case 14:  // WRITE
+        Z80_A(cpu) = 1;
+        break;
+    case 15:  // LISTST: always ready, output is discarded
+        Z80_A(cpu) = 0xFF;
+        break;
+    case 16:  // SECTRAN: no translation
+        Z80_HL(cpu) = Z80_BC(cpu);
+        break;
+    }
+}
+
+/// Called when the CPU fetches the opcode at a BIOS trap address.
+void dispatchBios(Z80Machine& machine, int function)
+{
+    Z80& cpu = *machine.cpu;
+    const std::uint16_t bc = Z80_BC(cpu);
+    const std::uint16_t sp = Z80_SP(cpu);
+    const auto caller = static_cast<std::uint16_t>(mem(machine, sp) | (mem(machine, sp + 1u) << 8));
+
+    // Exceptions must not unwind through the C Z80 core.
+    try {
+        handleBios(machine, function);
+        if (machine.biosTrace) {
+            machine.biosTrace(BiosTraceEvent{function, bc, caller, Z80_A(cpu), Z80_HL(cpu)});
+        }
+    } catch (const std::exception& ex) {
+        machine.internalError = ex.what();
+        stopMachine(machine, Z80ExitReason::InternalError);
+    } catch (...) {
+        machine.internalError = "unknown exception";
+        stopMachine(machine, Z80ExitReason::InternalError);
+    }
+}
+
 std::uint8_t z80FetchOpcode(void* context, zuint16 address)
 {
     auto* machine = static_cast<Z80Machine*>(context);
@@ -1253,13 +1350,16 @@ std::uint8_t z80FetchOpcode(void* context, zuint16 address)
         return Z80_NOP;
     }
 
-    if (address == Z80ComImage::kWarmBootAddress) {
-        stopMachine(*machine, Z80ExitReason::WarmBoot);
-        return Z80_NOP;
-    }
-
     if (address == Z80ComImage::kBdosEntryAddress && machine->cpu) {
         dispatchBdos(*machine);
+        return Z80_RET;
+    }
+
+    // 0000h is not special: its JP leads to the BIOS WBOOT entry, unless the
+    // program has put its own warm boot handler there.
+    if (address >= Z80ComImage::kBiosTrapAddress
+        && address < Z80ComImage::kBiosTrapAddress + Z80ComImage::kBiosFunctionCount && machine->cpu) {
+        dispatchBios(*machine, address - Z80ComImage::kBiosTrapAddress);
         return Z80_RET;
     }
 
@@ -1575,7 +1675,7 @@ QString describeExit(const Z80Machine& machine)
     case Z80ExitReason::Halt:
         return QStringLiteral("HALT");
     case Z80ExitReason::WarmBoot:
-        return QStringLiteral("warm boot (jump to 0000h)");
+        return QStringLiteral("warm boot");
     case Z80ExitReason::BdosTerminate:
         return QStringLiteral("BDOS function 0");
     case Z80ExitReason::UnsupportedBdos:
@@ -1616,6 +1716,7 @@ RunResult runZ80ComProgram(const RunRequest& request,
     machine.consoleInput = request.consoleInputSource ? request.consoleInputSource : &bufferedInput;
     machine.consoleOutputSink = request.consoleOutputSink;
     machine.bdosTrace = request.bdosTrace;
+    machine.biosTrace = request.biosTrace;
     if (!request.hostDirectory.trimmed().isEmpty()) {
         machine.hostBaseDir = std::filesystem::path(request.hostDirectory.toStdString());
     } else {

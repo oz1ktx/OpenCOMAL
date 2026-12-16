@@ -43,7 +43,7 @@ void printUsage(std::FILE* out)
         "                     Keys are offered when the program is idle at a prompt; the run\n"
         "                     ends when a program waits for input after TEXT is used up.\n"
         "  -m, --max N        stop after N Z80 instructions (default: no limit)\n"
-        "  -t, --trace        log every BDOS call to stderr\n"
+        "  -t, --trace        log every BDOS and BIOS call to stderr\n"
         "  -h, --help         show this help\n"
         "\n"
         "Exit status: 0 when the program ends normally, 1 on an emulation error, 2 on usage errors.\n",
@@ -72,6 +72,15 @@ const char* bdosName(int fn)
         return "uptime ms (RunCPM)";
     }
     return "";
+}
+
+const char* biosName(int fn)
+{
+    static const char* const names[] = {
+        "BOOT", "WBOOT", "CONST", "CONIN", "CONOUT", "LIST", "PUNCH", "READER", "HOME",
+        "SELDSK", "SETTRK", "SETSEC", "SETDMA", "READ", "WRITE", "LISTST", "SECTRAN",
+    };
+    return fn >= 0 && fn < static_cast<int>(sizeof(names) / sizeof(names[0])) ? names[fn] : "";
 }
 
 /// Turns host line endings into CP/M's: LF alone becomes CR, LF after CR is dropped.
@@ -357,6 +366,10 @@ int main(int argc, char** argv)
                          ev.function, bdosName(ev.function), ev.de, ev.callerAddress, ev.result,
                          ev.supported ? "" : "  UNSUPPORTED", ev.detail.empty() ? "" : "  ",
                          ev.detail.c_str());
+        };
+        request.biosTrace = [](const BiosTraceEvent& ev) {
+            std::fprintf(stderr, "\n[bios %3d %-24s BC=%04X from %04X -> A=%02X HL=%04X]\n",
+                         ev.function, biosName(ev.function), ev.bc, ev.callerAddress, ev.a, ev.hl);
         };
     }
 

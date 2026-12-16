@@ -33,3 +33,6 @@ Thumbs.db
 *.gz
 *.tar
 *.zip
+
+# Local CP/M software for manual testing (proprietary, not for the repository)
+/Testing/
