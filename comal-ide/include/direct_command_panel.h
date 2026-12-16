@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QSize>
 #include <QWidget>
 
 class QTermWidget;
@@ -68,6 +69,8 @@ private slots:
 
 private:
     void updateTerminalMinimumSize();
+    void setTerminalFont(const QFont &font);
+    QWidget *terminalDisplay() const;   // the child that paints and takes keys
 
     /// Queue text for the terminal. The terminal reads its pty on this same
     /// thread, so a blocking write of more than the pty holds would deadlock.
@@ -77,6 +80,7 @@ private:
     QTermWidget *output_;
     QSocketNotifier *terminalWritable_{nullptr};
     QByteArray pendingOutput_;
+    QSize cellSize_;
     QLineEdit *input_;
     QLabel    *promptLabel_;
     QWidget   *inputRow_;

@@ -26,6 +26,20 @@ constexpr int kProgramColumns = 80;
 constexpr int kProgramLines = 24;
 constexpr int kTerminalMargin = 4;
 
+qreal textWidth(QFont font, bool bold)
+{
+    font.setBold(bold);
+    return QFontMetricsF(font).horizontalAdvance(QString(kProgramColumns, QLatin1Char('M')));
+}
+
+/// Whether a full line of bold text is as wide as normal text. The terminal
+/// takes its cell width from the normal font but draws bold text in runs, so
+/// any difference adds up along the line and the cursor drifts off the text.
+bool boldFitsCells(const QFont &font)
+{
+    return std::abs(textWidth(font, true) - textWidth(font, false)) < 1.0;
+}
+
 /// Make the pty pass bytes through unchanged and never block the writer.
 void configureTerminalPty(int fd)
 {
@@ -51,7 +65,7 @@ DirectCommandPanel::DirectCommandPanel(QWidget *parent)
     // Terminal-emulation output area. Teletype mode accepts data from the
     // application without starting a shell process.
     output_ = new QTermWidget(0, this);
-    output_->setTerminalFont(QFont("Monospace", 10));
+    setTerminalFont(QFont("Monospace", 10));
     output_->setScrollBarPosition(QTermWidget::ScrollBarRight);
     output_->setHistorySize(2000);
     output_->setMargin(kTerminalMargin);
@@ -67,7 +81,7 @@ DirectCommandPanel::DirectCommandPanel(QWidget *parent)
         connect(terminalWritable_, &QSocketNotifier::activated, this, &DirectCommandPanel::flushTerminal);
     }
     layout->addWidget(output_, /*stretch=*/1);
-    (output_->focusProxy() ? output_->focusProxy() : output_)->installEventFilter(this);
+    terminalDisplay()->installEventFilter(this);
 
     // In teletype mode keystrokes are not echoed or sent anywhere by the
     // widget itself; they arrive here and go to a running program only.
@@ -268,11 +282,10 @@ void DirectCommandPanel::updateTerminalMinimumSize()
     }
     // Full-screen CP/M programs assume an 80x24 terminal. The extra half
     // cell absorbs rounding in the widget's own cell size calculation.
-    const QFontMetrics metrics(output_->getTerminalFont());
     const int scrollBar = style()->pixelMetric(QStyle::PM_ScrollBarExtent);
     const int width = static_cast<int>(
-        std::ceil((kProgramColumns + 0.5) * metrics.horizontalAdvance(QLatin1Char('M'))));
-    const int height = static_cast<int>(std::ceil((kProgramLines + 0.5) * metrics.height()));
+        std::ceil((kProgramColumns + 0.5) * cellSize_.width()));
+    const int height = static_cast<int>(std::ceil((kProgramLines + 0.5) * cellSize_.height()));
     output_->setMinimumSize(width + scrollBar + 2 * kTerminalMargin, height + 2 * kTerminalMargin);
 }
 
@@ -281,9 +294,36 @@ void DirectCommandPanel::focusTerminal()
     output_->setFocus();
 }
 
-void DirectCommandPanel::applyFont(const QFont &font)
+void DirectCommandPanel::setTerminalFont(const QFont &font)
 {
     output_->setTerminalFont(font);
+
+    // The widget forces full hinting, which rounds glyph widths to whole
+    // pixels, and takes its cell size from the result.
+    QFont used = output_->getTerminalFont();
+    cellSize_ = QSize(qRound(textWidth(used, false) / kProgramColumns), QFontMetrics(used).height());
+
+    if (!boldFitsCells(used)) {
+        // The two weights were rounded differently (Noto Sans Mono 12: 10 and
+        // 11). Paint with the unhinted font, padded to exactly one cell.
+        used.setHintingPreference(QFont::PreferNoHinting);
+        used.setLetterSpacing(QFont::AbsoluteSpacing, 0);
+        used.setLetterSpacing(QFont::AbsoluteSpacing,
+                              cellSize_.width() - textWidth(used, false) / kProgramColumns);
+        terminalDisplay()->setFont(used);
+    }
+    // Last resort: highlight by colour only, never at the cost of alignment.
+    output_->setBoldIntense(boldFitsCells(used));
+}
+
+QWidget *DirectCommandPanel::terminalDisplay() const
+{
+    return output_->focusProxy() ? output_->focusProxy() : output_;
+}
+
+void DirectCommandPanel::applyFont(const QFont &font)
+{
+    setTerminalFont(font);
     input_->setFont(font);
     updateTerminalMinimumSize();
 }

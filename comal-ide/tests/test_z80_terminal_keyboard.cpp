@@ -12,6 +12,8 @@
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFontMetricsF>
+#include <QImage>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -247,6 +249,47 @@ last:   db 27,"[1;1H",27,"[K",27,"[7m","DONE",0
         panel.setProgramKeyboard(false);
         QTest::keyClick(target, Qt::Key_S, Qt::ControlModifier);
         check(keys == "\x13" && triggered == 1, "Ctrl+S is the menu shortcut otherwise");
+    }
+
+    {
+        // Bold text must stay on the character grid, or the cursor drifts
+        // away from it. Noto Sans Mono 12 is a font where it did. Compare the
+        // last column with a '#' painted on its own, in bold after 70 others.
+        DirectCommandPanel panel;
+        panel.resize(1400, 500);
+        panel.show();
+        panel.setProgramKeyboard(true);
+        auto* terminal = panel.findChild<QTermWidget*>();
+        QWidget* display = terminal->focusProxy() ? terminal->focusProxy() : terminal;
+        bool aligned = true;
+        for (const char* family : {"Noto Sans Mono", "Monospace", "DejaVu Sans Mono", "Liberation Mono"}) {
+            for (int size = 8; size <= 18; ++size) {
+                panel.applyFont(QFont(QLatin1String(family), size));
+                panel.appendOutput(QStringLiteral("\x1b[0m\x1b[2J\x1b[?25l\x1b[1;1H\x1b[1m%1#\x1b[3;71H#").arg(QString(70, 'M')));
+                QTest::qWait(60);
+                const QImage image = display->grab().toImage();
+                const auto rightEdge = [&](int fromY, int toY) {
+                    const QRgb background = image.pixel(image.width() / 2, image.height() - 8);
+                    const int limit = image.width() - 40;   // leave out the scroll bar
+                    for (int x = limit; x > 0; --x) {
+                        for (int y = fromY; y < toY; ++y) {
+                            if (image.pixel(x, y) != background) {
+                                return x;
+                            }
+                        }
+                    }
+                    return 0;
+                };
+                const int line = QFontMetrics(terminal->getTerminalFont()).height();
+                const int inRun = rightEdge(4, 4 + line);
+                const int alone = rightEdge(4 + 2 * line - 2, 4 + 3 * line + 2);
+                if (alone == 0 || std::abs(inRun - alone) > 1) {
+                    std::cout << "    " << family << " " << size << ": " << inRun << " vs " << alone << "\n";
+                    aligned = false;
+                }
+            }
+        }
+        check(aligned, "bold text stays on the character grid");
     }
 
     std::cout << (gFailed == 0 ? "All passed\n" : "Some tests FAILED\n");
