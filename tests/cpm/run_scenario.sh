@@ -4,7 +4,8 @@
 #
 #   run_scenario.sh CPM_RUN SCENARIO
 #
-# Scenarios: asm_load, pip_copy, stat_files, ed_insert, bbcbasic_files.
+# Scenarios: asm_load, pip_copy, stat_files, ed_insert, bbcbasic_files,
+# ccp_builtins, ccp_programs, ccp_submit, ccp_bad_drive, ccp_rebuild.
 set -u
 
 CPM_RUN=$(realpath "$1")
@@ -72,6 +73,50 @@ bbcbasic_files)
     expect "SAVED PROGRAM"
     expect "PROG     BBC"
     [ -s "$DRIVE/PROG.BBC" ] || fail "SAVE did not write PROG.BBC"
+    ;;
+ccp_builtins)
+    cp "$FIXTURES"/TEST.TXT "$DRIVE"/
+    mkdir "$DRIVE/B"
+    INPUT=$'dir\rTYPE TEST.TXT\rREN NEW.TXT=TEST.TXT\rDIR\rSAVE 1 PAGE.BIN\rB:\rDIR\rERA A:NEW.TXT\rNOSUCH\rEXIT\r' run
+    expect "A>dir"
+    expect "A: TEST     TXT"
+    expect "SECOND LINE"
+    expect "A: NEW      TXT"
+    expect "NO FILE"                # DIR of the empty drive B:
+    expect "B>NOSUCH"
+    expect "NOSUCH?"
+    [ ! -e "$DRIVE/NEW.TXT" ] && [ ! -e "$DRIVE/TEST.TXT" ] || fail "REN or ERA did not work"
+    [ "$(stat -c %s "$DRIVE/PAGE.BIN")" = 256 ] || fail "SAVE 1 did not write one page"
+    ;;
+ccp_programs)
+    cp "$FIXTURES"/cpm22/{ASM,LOAD,PIP,STAT}.COM "$FIXTURES"/HELLO.ASM "$FIXTURES"/TEST.TXT "$DRIVE"/
+    INPUT=$'ASM HELLO\rLOAD HELLO\rHELLO\rPIP COPY.TXT=TEST.TXT\rSTAT COPY.TXT\rEXIT\r' run
+    expect "END OF ASSEMBLY"
+    expect "HELLO FROM ASM AND LOAD"
+    expect "A:COPY.TXT"
+    cmp -s -n 26 "$DRIVE/COPY.TXT" "$FIXTURES/TEST.TXT" || fail "PIP did not copy TEST.TXT"
+    ;;
+ccp_submit)
+    cp "$FIXTURES"/cpm22/{SUBMIT,PIP}.COM "$FIXTURES"/TEST.TXT "$DRIVE"/
+    printf 'PIP $1=TEST.TXT\r\nDIR $1\r\nERA TEST.TXT\r\n\x1a' > "$DRIVE/JOB.SUB"
+    INPUT=$'SUBMIT JOB OUT.TXT\rEXIT\r' run
+    expect "A>PIP OUT.TXT=TEST.TXT"
+    expect "A: OUT      TXT"
+    [ -s "$DRIVE/OUT.TXT" ] && [ ! -e "$DRIVE/TEST.TXT" ] || fail "SUBMIT did not run all lines"
+    [ "$(grep -c 'A>DIR OUT' <<<"$OUT")" = 1 ] || fail "SUBMIT repeated a line"
+    [ ! -e "$DRIVE/\$\$\$.SUB" ] || fail "\$\$\$.SUB was left behind"
+    ;;
+ccp_bad_drive)
+    cp "$FIXTURES"/TEST.TXT "$DRIVE"/
+    INPUT=$'ERA C:*.TXT\r C:\r DIR\rEXIT\r' run
+    expect "Bdos Err On C: Select"
+    [ -e "$DRIVE/TEST.TXT" ] || fail "ERA on a missing drive erased a file on A:"
+    expect "A: TEST     TXT"
+    ;;
+ccp_rebuild)
+    CCP=$FIXTURES/../../libcomal-cpm/ccp
+    bash "$CCP/build_ccp.sh" "$CPM_RUN" "$DRIVE/CCP.BIN" || fail "CCP.ASM does not assemble"
+    cmp "$DRIVE/CCP.BIN" "$CCP/CCP.BIN" || fail "CCP.BIN does not match CCP.ASM"
     ;;
 *)
     fail "unknown scenario"

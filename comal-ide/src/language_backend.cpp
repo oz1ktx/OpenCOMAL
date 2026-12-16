@@ -55,6 +55,7 @@ BackendRunResult Z80BackendStub::run(const BackendRunContext& ctx)
         };
     }
     comal::cpm::RunRequest request;
+    request.commandPrompt = ctx.cpmPrompt;
     request.programPath = ctx.programPath;
     request.sourceText = ctx.source;
     request.hasSourceText = ctx.hasSourceText;

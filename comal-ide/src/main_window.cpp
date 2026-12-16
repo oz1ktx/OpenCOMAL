@@ -237,8 +237,9 @@ void MainWindow::createMenus()
 
     // Program
     auto *progMenu = menuBar()->addMenu(tr("&Program"));
-    progMenu->addAction(tr("&Run"),               this, &MainWindow::onRun,
-                         QKeySequence(Qt::Key_F5));
+    // These actions are shared with the toolbar. A second action with the same
+    // shortcut would make the key ambiguous, and Qt then triggers neither.
+    runAction_ = progMenu->addAction(tr("&Run"), QKeySequence(Qt::Key_F5), this, &MainWindow::onRun);
     assembleAction_ = progMenu->addAction(tr("&Assemble"), this, &MainWindow::onAssemble,
                                           QKeySequence(Qt::CTRL | Qt::Key_F9));
     assembleAction_->setVisible(false);
@@ -246,22 +247,21 @@ void MainWindow::createMenus()
                                          QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F9));
     rebuildAction_->setVisible(false);
     progMenu->addSeparator();
-    progMenu->addAction(tr("&Stop"),              this, &MainWindow::onStop,
-                         QKeySequence(Qt::SHIFT | Qt::Key_F5));
-    progMenu->addAction(tr("&Break"),             this, &MainWindow::onBreak,
-                         QKeySequence(Qt::Key_F6));
-    progMenu->addAction(tr("&Continue"),          this, &MainWindow::onContinue,
-                         QKeySequence(Qt::Key_F5));
+    stopAction_ = progMenu->addAction(tr("&Stop"), QKeySequence(Qt::SHIFT | Qt::Key_F5), this, &MainWindow::onStop);
+    breakAction_ = progMenu->addAction(tr("&Break"), QKeySequence(Qt::Key_F6), this, &MainWindow::onBreak);
+    // F5 belongs to Run, which continues a paused program.
+    continueAction_ = progMenu->addAction(tr("&Continue"), this, &MainWindow::onContinue);
     progMenu->addSeparator();
-    progMenu->addAction(tr("Step &Into"),         this, &MainWindow::onStepInto,
-                         QKeySequence(Qt::Key_F11));
-    progMenu->addAction(tr("Step &Over"),         this, &MainWindow::onStepOver,
-                         QKeySequence(Qt::Key_F10));
+    stepIntoAction_ = progMenu->addAction(tr("Step &Into"), QKeySequence(Qt::Key_F11), this, &MainWindow::onStepInto);
+    stepOverAction_ = progMenu->addAction(tr("Step &Over"), QKeySequence(Qt::Key_F10), this, &MainWindow::onStepOver);
     progMenu->addSeparator();
     progMenu->addAction(tr("Toggle &Breakpoint"), this, [this]{
         if (codeEditor_)
             codeEditor_->toggleBreakpointAtCurrentLine();
     }, QKeySequence(Qt::Key_F9));
+
+    progMenu->addSeparator();
+    progMenu->addAction(tr("CP/&M Command Prompt"), this, &MainWindow::onCpmPrompt);
 
     // Graphics
     auto *graphicsMenu = menuBar()->addMenu(tr("&Graphics"));
@@ -316,10 +316,9 @@ void MainWindow::createToolBar()
     runActiveIcon_ = makeRunStateIcon(true);
 
     // ── Run / Build ──
-    runAction_ = tb->addAction(runIdleIcon_, tr("Run"));
-    runAction_->setShortcut(QKeySequence(Qt::Key_F5));
+    runAction_->setIcon(runIdleIcon_);
     runAction_->setToolTip(tr("Run program (F5)"));
-    connect(runAction_, &QAction::triggered, this, &MainWindow::onRun);
+    tb->addAction(runAction_);
 
     // ── Assembly (Assemble, Rebuild) — Z80 only ──
     assembleAction_->setIcon(makeActionIcon("run-build", QStyle::SP_ArrowRight));
@@ -335,41 +334,26 @@ void MainWindow::createToolBar()
     tb->addSeparator();
 
     // ── Execution Control (Stop, Break, Continue) ──
-    auto *stopAction = tb->addAction(
-        makeActionIcon("media-playback-stop", QStyle::SP_MediaStop),
-        tr("Stop"));
-    stopAction->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F5));
-    stopAction->setToolTip(tr("Stop program (Shift+F5)"));
-    connect(stopAction, &QAction::triggered, this, &MainWindow::onStop);
+    stopAction_->setIcon(makeActionIcon("media-playback-stop", QStyle::SP_MediaStop));
+    stopAction_->setToolTip(tr("Stop program (Shift+F5)"));
+    tb->addAction(stopAction_);
 
-    auto *breakAction = tb->addAction(
-        makeActionIcon("media-playback-pause", QStyle::SP_MediaPause),
-        tr("Break"));
-    breakAction->setShortcut(QKeySequence(Qt::Key_F6));
-    breakAction->setToolTip(tr("Break execution (F6)"));
-    connect(breakAction, &QAction::triggered, this, &MainWindow::onBreak);
+    breakAction_->setIcon(makeActionIcon("media-playback-pause", QStyle::SP_MediaPause));
+    breakAction_->setToolTip(tr("Break execution (F6)"));
+    tb->addAction(breakAction_);
 
     // ── Stepping (Step Into, Step Over, Continue) ──
-    auto *stepIntoAction = tb->addAction(
-        makeActionIcon("go-down", QStyle::SP_ArrowDown),
-        tr("Step Into"));
-    stepIntoAction->setShortcut(QKeySequence(Qt::Key_F11));
-    stepIntoAction->setToolTip(tr("Step into (F11)"));
-    connect(stepIntoAction, &QAction::triggered, this, &MainWindow::onStepInto);
+    stepIntoAction_->setIcon(makeActionIcon("go-down", QStyle::SP_ArrowDown));
+    stepIntoAction_->setToolTip(tr("Step into (F11)"));
+    tb->addAction(stepIntoAction_);
 
-    auto *stepOverAction = tb->addAction(
-        makeActionIcon("go-next", QStyle::SP_ArrowForward),
-        tr("Step Over"));
-    stepOverAction->setShortcut(QKeySequence(Qt::Key_F10));
-    stepOverAction->setToolTip(tr("Step over (F10)"));
-    connect(stepOverAction, &QAction::triggered, this, &MainWindow::onStepOver);
+    stepOverAction_->setIcon(makeActionIcon("go-next", QStyle::SP_ArrowForward));
+    stepOverAction_->setToolTip(tr("Step over (F10)"));
+    tb->addAction(stepOverAction_);
 
-    auto *continueAction = tb->addAction(
-        makeActionIcon("media-playback-start", QStyle::SP_MediaPlay),
-        tr("Continue"));
-    continueAction->setShortcut(QKeySequence(Qt::Key_F5));
-    continueAction->setToolTip(tr("Continue execution (F5)"));
-    connect(continueAction, &QAction::triggered, this, &MainWindow::onContinue);
+    continueAction_->setIcon(makeActionIcon("media-playback-start", QStyle::SP_MediaPlay));
+    continueAction_->setToolTip(tr("Continue execution (F5)"));
+    tb->addAction(continueAction_);
 
     tb->addSeparator();
 
@@ -410,8 +394,7 @@ void MainWindow::updateRunActionVisual(bool running)
     if (!runAction_) return;
 
     runAction_->setIcon(running ? runActiveIcon_ : runIdleIcon_);
-    runAction_->setText(tr("Run"));
-    runAction_->setToolTip(running ? tr("Program is running") : tr("Run program (F5)"));
+    runAction_->setToolTip(running ? tr("Program is running (F5 continues when paused)") : tr("Run program (F5)"));
 }
 
 void MainWindow::updateAssemblyActionVisibility(const QString &filePath)
@@ -669,7 +652,11 @@ void MainWindow::connectRunWorker()
 
 void MainWindow::onRun()
 {
-    if (worker_ && worker_->isRunning()) return;
+    if (worker_ && worker_->isRunning()) {
+        if (worker_->isSuspended())
+            onContinue();
+        return;
+    }
 
     auto *editor = codeEditor_->currentEditor();
     if (!editor) return;
@@ -709,6 +696,39 @@ void MainWindow::onRun()
     stateLabel_->setText(tr("Running"));
     updateRunActionVisual(true);
     beginProgramConsole(codeEditor_->currentLanguage());
+    worker_->start();
+}
+
+void MainWindow::onCpmPrompt()
+{
+    if (worker_ && worker_->isRunning()) {
+        statusBar()->showMessage(tr("Stop the running program first."), 5000);
+        return;
+    }
+
+    // Drive A: as for programs: the folder from Settings, else the folder
+    // of the current file. Without either, ask.
+    QString drive = currentCpmDrivePath();
+    if (drive.isEmpty() && !codeEditor_->currentFilePath().isEmpty())
+        drive = QFileInfo(codeEditor_->currentFilePath()).absolutePath();
+    if (drive.isEmpty())
+        drive = QFileDialog::getExistingDirectory(this, tr("Select Folder for CP/M Drive A:"));
+    if (drive.isEmpty())
+        return;
+
+    lastActionWasDirectCommand_ = false;
+    directCommand_->appendOutput(tr("\n--- CP/M, drive A: is %1 (EXIT to leave) ---\n").arg(drive));
+    delete worker_;
+    worker_ = new RunWorker(this);
+    worker_->setLanguage(LanguageId::Z80Assembly);
+    worker_->setSource(QString());
+    worker_->setCpmDrivePath(drive);
+    worker_->setCpmPrompt(true);
+    connectRunWorker();
+
+    stateLabel_->setText(tr("Running"));
+    updateRunActionVisual(true);
+    beginProgramConsole(LanguageId::Z80Assembly);
     worker_->start();
 }
 

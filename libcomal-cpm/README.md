@@ -9,6 +9,7 @@ C++20 library for OpenCOMAL's Z80 assembly and CP/M-compatible execution path.
 - **BDOS** — CP/M 2.2 functions 0–40: console (with line editing), sequential and random file I/O, directory search, make/rename/delete, and disk information (DPB, allocation and login vectors). BDOS is trapped at its real entry address (`F000h`), so programs that redirect the `0005h` vector still work
 - **BIOS** — the CP/M 2.2 jump table at `FA00h` (found through `0001h`): console I/O, `SELDSK` with disk parameters, dummy list/punch/reader devices. Raw sector access returns an error, since drives are host folders
 - **Drives on host folders** — A: is the drive folder, and B:–P: are its subfolders `B`–`P` when present. File names are matched case-insensitively
+- **Command prompt** — the original CP/M 2.2 CCP, see [`ccp/`](ccp/README.md)
 - **CCP environment** — command tail at `0080h` and default FCBs at `005Ch`/`006Ch`, built from `RunRequest::commandTail`
 - **Assembly integration** — assemble `.asm` / `.z80` / `.s` via the `sjasmplus` adapter
 - **Source-level debug snapshots** — registers, flags, memory windows, and disassembly rows for paused execution
@@ -34,7 +35,7 @@ cd build && cmake .. && make comal-cpm -j$(nproc)
 Runs a `.COM` program (or a Z80 source file) in the terminal:
 
 ```bash
-build/libcomal-cpm/cpm-run [options] PROGRAM.COM [ARGUMENTS...]
+build/libcomal-cpm/cpm-run [options] [PROGRAM.COM [ARGUMENTS...]]    # no program: A> prompt
 build/libcomal-cpm/cpm-run -d tests/cpm tests/cpm/cpm22/DUMP.COM TEST.TXT
 build/libcomal-cpm/cpm-run tests/cpm/bbcbasic/BBCBASIC.COM          # interactive
 build/libcomal-cpm/cpm-run -t -i 'PRINT 6*7\r*BYE\r' tests/cpm/bbcbasic/BBCBASIC.COM

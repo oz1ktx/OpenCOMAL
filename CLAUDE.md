@@ -14,7 +14,7 @@ git submodule update --init --recursive        # third_party/Z80, Zeta, sjasmplu
 cd build && cmake .. && make -j$(nproc)
 ./build/libcomal-runtime/comal-run path/to/file.lst   # batch COMAL runner
 ./build/comal-ide/comal-ide                           # Qt6 IDE
-./build/libcomal-cpm/cpm-run [-t] PROG.COM [ARGS]     # run a CP/M binary in the terminal (-t: BDOS trace)
+./build/libcomal-cpm/cpm-run [-t] [PROG.COM [ARGS]]   # run a CP/M binary, or the A> prompt without one (-t: trace)
 cd build && ctest --output-on-failure                 # all tests
 bash tests/run_tests.sh                               # COMAL program tests only
 ```
@@ -53,6 +53,9 @@ bash tests/run_tests.sh                               # COMAL program tests only
 - BIOS: the CP/M 2.2 jump table (17 entries) is at `FA00h`, and `0001h` points to its WBOOT entry (`FA03h`). Each entry is a real
   `JP` to its own trap address (`FA80h`+n), because some programs (MBASIC) copy the targets. Console calls work, list/punch/reader
   are dummies, and sector READ/WRITE return an error. `0000h` is not trapped, so programs can install their own warm boot handler.
+- Command prompt: `RunRequest::commandPrompt` runs Digital Research's CCP (`libcomal-cpm/ccp/`, embedded by CMake) at `E800h`. Warm boots
+  and BDOS 0 then reload it through `enterCommandPrompt()` instead of ending the run; `EXIT` ends it. A failed drive select from the CCP must
+  warm boot, or `ERA C:*.*` would erase the current drive. `CCP.BIN` is built from `CCP.ASM` by `build_ccp.sh`; `cpm_ccp_rebuild` checks they match.
 - Files: drive A: is the host drive folder, and B:–P: are subfolders named `B`–`P` when present. Every FCB call
   works on the host file named in the FCB, at the record given by the FCB's own s2/ex/cr (or r0–r2). No per-FCB
   state is kept. Names are matched case-insensitively, and new files are created upper-case. Search
@@ -70,6 +73,7 @@ bash tests/run_tests.sh                               # COMAL program tests only
 - Files: FCB/DMA operations on the host filesystem. The drive defaults to the program's
   directory and can be remapped in IDE settings. There is no disk-image emulation.
 - Console output goes to the same Direct Command panel as COMAL `PRINT`. IDE input is wired to Z80 console reads.
+- Menu and toolbar must share one `QAction` per shortcut. Two actions with the same key make it ambiguous, and Qt triggers neither.
 - Debugging: source-level stepping, line breakpoints, and register/flag/memory/disassembly views when paused.
 - Tests: `comal-ide/tests/test_z80_com_loader.cpp` and `test_z80_backend_bdos.cpp` (CTest
   names `z80_com_loader` and `z80_backend_bdos`). Check runtime output through `z80RuntimeOutput`, not `errorMessage`.

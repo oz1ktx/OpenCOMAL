@@ -40,6 +40,15 @@ constexpr const char* kSjasmplusPath = OPENCOMAL_SJASMPLUS_PATH;
 constexpr const char* kSjasmplusPath = "sjasmplus";
 #endif
 
+/// Digital Research's CCP, assembled for kCcpAddress (see ccp/).
+constexpr std::uint8_t kCcpImage[] = {
+#include "ccp_image.inc"
+};
+static_assert(sizeof(kCcpImage) <= Z80ComImage::kCcpSize);
+
+constexpr std::uint16_t kCurrentDiskAddress = 0x0004;   // user number (high nibble) and drive
+constexpr std::uint16_t kCcpBufferAddress = Z80ComImage::kCcpAddress + 6;
+
 enum class Z80ExitReason {
     Running,
     Halt,
@@ -49,6 +58,7 @@ enum class Z80ExitReason {
     InstructionLimit,
     InputExhausted,
     InternalError,
+    PromptExit,
 };
 
 /// Console input built from a pre-supplied string plus an optional
@@ -88,6 +98,7 @@ struct Z80Machine {
     Z80* cpu{nullptr};
     Z80ExitReason exitReason{Z80ExitReason::Running};
     std::uint8_t unsupportedBdosFunction{0};
+    bool commandPrompt{false};
     std::string internalError;
     std::string consoleOutput;
     IConsoleInput* consoleInput{nullptr};
@@ -709,7 +720,22 @@ std::uint8_t bdosOpenFile(Z80Machine& machine, std::uint16_t fcbAddr)
 
 std::uint8_t bdosCloseFile(Z80Machine& machine, std::uint16_t fcbAddr)
 {
-    return fcbHostFile(machine, fcbAddr) ? 0x00 : 0xFF;
+    const std::optional<std::filesystem::path> path = fcbHostFile(machine, fcbAddr);
+    if (!path) {
+        return 0xFF;
+    }
+    // On CP/M, close writes the FCB's record count to the directory, so a
+    // program can shorten a file. Only the CCP and XSUB do that, to remove
+    // each line of a SUBMIT job as it is read; other files are left alone.
+    if (fcbNameField(machine, fcbAddr + 1) == "$$$     SUB") {
+        const std::uintmax_t size =
+            ((mem(machine, fcbAddr + kFcbEx) & 0x1Fu) * kRecordsPerExtent + mem(machine, fcbAddr + kFcbRc)) * kRecordSize;
+        std::error_code ec;
+        if (std::filesystem::file_size(*path, ec) > size && !ec) {
+            std::filesystem::resize_file(*path, size, ec);
+        }
+    }
+    return 0x00;
 }
 
 /// One 32-byte directory entry per file extent, as BDOS 17/18 return them.
@@ -928,6 +954,74 @@ std::uint16_t bdosAllocationVector(Z80Machine& machine, int drive)
     return kAllocVectorAddress;
 }
 
+/// BDOS 13 result: FFh when drive A: has a file whose name starts with '$'.
+/// The CCP uses this to notice a pending SUBMIT job.
+bool driveHasDollarFile(const Z80Machine& machine)
+{
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(machine.hostBaseDir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name.starts_with('$') && hostNameToField(name) && it->is_regular_file(ec)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Load a fresh CCP and make the next RET jump to it, as the BIOS does on a
+/// warm boot. The CCP takes the user number and drive to start with in C.
+void enterCommandPrompt(Z80Machine& machine)
+{
+    Z80& cpu = *machine.cpu;
+    writeCpmVectors(machine.memory);
+    const auto ccp = machine.memory.begin() + Z80ComImage::kCcpAddress;
+    std::fill(ccp, ccp + Z80ComImage::kCcpSize, std::uint8_t{0});
+    std::copy(std::begin(kCcpImage), std::end(kCcpImage), ccp);
+    // The CCP compares six serial number bytes with these.
+    std::fill_n(machine.memory.begin() + Z80ComImage::kBdosEntryAddress, 6, std::uint8_t{0});
+
+    machine.dmaAddress = Z80ComImage::kDefaultDmaAddress;
+    if (!driveDirectory(machine, machine.memory[kCurrentDiskAddress] & 0x0F)) {
+        machine.memory[kCurrentDiskAddress] &= 0xF0;
+    }
+    Z80_C(cpu) = machine.memory[kCurrentDiskAddress];
+
+    Z80_SP(cpu) = 0xFFFC;
+    machine.memory[0xFFFC] = Z80ComImage::kCcpAddress & 0xFF;
+    machine.memory[0xFFFD] = Z80ComImage::kCcpAddress >> 8;
+}
+
+/// A program has ended: back to the prompt if there is one, else end the run.
+void warmBoot(Z80Machine& machine, Z80ExitReason reason)
+{
+    if (machine.commandPrompt) {
+        enterCommandPrompt(machine);
+    } else {
+        stopMachine(machine, reason);
+    }
+}
+
+/// The CCP ignores a failed drive selection: "ERA C:*.*" would go on and
+/// erase the current drive. CP/M 2.2 never returns from that error, so
+/// neither do we: report it, wait for a key, and warm boot.
+bool isCcpCall(const Z80Machine& machine)
+{
+    const std::uint16_t sp = Z80_SP(*machine.cpu);
+    const int caller = mem(machine, sp) | (mem(machine, sp + 1u) << 8);
+    return machine.commandPrompt && caller >= Z80ComImage::kCcpAddress && caller < Z80ComImage::kBdosEntryAddress;
+}
+
+void reportSelectError(Z80Machine& machine, std::uint8_t drive)
+{
+    const std::string message = std::string("\r\nBdos Err On ") + static_cast<char>('A' + (drive & 0x1F)) + ": Select";
+    for (const char ch : message) {
+        appendConsoleOutput(machine, ch);
+    }
+    if (readConsoleKey(machine)) {
+        warmBoot(machine, Z80ExitReason::WarmBoot);
+    }
+}
+
 struct BdosOutcome {
     /// Set when the function returns a value: 8-bit results go to A and L
     /// (H = B = 0), 16-bit results to HL (A = L, B = H), as in CP/M 2.2.
@@ -991,8 +1085,8 @@ void bdosReadConsoleBuffer(Z80Machine& machine, std::uint16_t bufAddr)
             appendConsoleOutput(machine, '\n');
         } else if (ch == 0x03 && count == 0) {
             echoInputChar(machine, ch);
-            stopMachine(machine, Z80ExitReason::WarmBoot);
-            break;
+            warmBoot(machine, Z80ExitReason::WarmBoot);
+            return;
         } else if (ch == 0x10) {
             // ^P toggles printer echo; there is no printer.
         } else {
@@ -1015,7 +1109,7 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
 
     switch (functionId) {
     case 0:   // system reset
-        stopMachine(machine, Z80ExitReason::BdosTerminate);
+        warmBoot(machine, Z80ExitReason::BdosTerminate);
         break;
     case 1: { // console input with echo
         const std::optional<std::uint8_t> key = readConsoleKey(machine);
@@ -1066,6 +1160,15 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
     }
     case 10:  // read console buffer
         bdosReadConsoleBuffer(machine, de);
+        if (machine.commandPrompt && de == kCcpBufferAddress) {
+            std::string command;   // EXIT is our addition: CP/M had nowhere to exit to
+            for (int i = 0; i < mem(machine, de + 1u); ++i) {
+                command.push_back(static_cast<char>(mem(machine, de + 2u + static_cast<unsigned>(i))));
+            }
+            if (trimRightSpaces(toUpperAscii(command)) == "EXIT") {
+                stopMachine(machine, Z80ExitReason::PromptExit);
+            }
+        }
         break;
     case 11:  // console status
         outcome.result = consoleKeyAvailable(machine) ? 0xFF : 0x00;
@@ -1077,12 +1180,14 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
     case 13:  // reset disk system
         machine.currentDrive = 0;
         machine.dmaAddress = Z80ComImage::kDefaultDmaAddress;
-        outcome.result = 0x00;
+        outcome.result = driveHasDollarFile(machine) ? 0xFF : 0x00;
         break;
     case 14:  // select disk (FFh if the drive has no host folder)
         if (driveDirectory(machine, e)) {
             machine.currentDrive = e;
             outcome.result = 0x00;
+        } else if (isCcpCall(machine)) {
+            reportSelectError(machine, e);
         } else {
             outcome.result = 0xFF;
         }
@@ -1280,7 +1385,7 @@ void handleBios(Z80Machine& machine, int function)
     switch (function) {
     case 0:   // BOOT
     case 1:   // WBOOT
-        stopMachine(machine, Z80ExitReason::WarmBoot);
+        warmBoot(machine, Z80ExitReason::WarmBoot);
         break;
     case 2:   // CONST
         Z80_A(cpu) = consoleKeyAvailable(machine) ? 0xFF : 0x00;
@@ -1686,6 +1791,8 @@ QString describeExit(const Z80Machine& machine)
         return QStringLiteral("console input ended");
     case Z80ExitReason::InternalError:
         return QStringLiteral("internal error");
+    case Z80ExitReason::PromptExit:
+        return QStringLiteral("EXIT command");
     case Z80ExitReason::Running:
         break;
     }
@@ -1702,7 +1809,7 @@ RunResult runZ80ComProgram(const RunRequest& request,
 
     Z80ComImage image;
     std::string error;
-    if (!loadZ80ComImage(programPath.toStdString(), image, error)) {
+    if (!request.commandPrompt && !loadZ80ComImage(programPath.toStdString(), image, error)) {
         result.ok = false;
         result.finished = false;
         result.errorMessage = QString::fromStdString(error);
@@ -1713,6 +1820,7 @@ RunResult runZ80ComProgram(const RunRequest& request,
 
     Z80Machine machine;
     machine.memory = image.memory;
+    machine.commandPrompt = request.commandPrompt;
     machine.consoleInput = request.consoleInputSource ? request.consoleInputSource : &bufferedInput;
     machine.consoleOutputSink = request.consoleOutputSink;
     machine.bdosTrace = request.bdosTrace;
@@ -1751,6 +1859,10 @@ RunResult runZ80ComProgram(const RunRequest& request,
     // The stack starts above the BDOS, outside the TPA, holding zeros: a
     // program that ends with RET returns to 0000h (warm boot), as under the CCP.
     Z80_SP(cpu) = 0xFFFE;
+    if (request.commandPrompt) {
+        enterCommandPrompt(machine);
+        Z80_PC(cpu) = Z80ComImage::kCcpAddress;
+    }
 
     const std::size_t maxInstructions = request.maxInstructions;
     IExecutionControl* executionControl = request.executionControl;
@@ -1882,6 +1994,10 @@ AssemblerResult SjasmplusAssembler::assembleFile(const QString& sourcePath, cons
 
 RunResult Z80CpmBackend::run(const RunRequest& request) const
 {
+    if (request.commandPrompt) {
+        return runZ80ComProgram(request, QString(), nullptr);
+    }
+
     const QString lowerPath = request.programPath.toLower();
     if (lowerPath.endsWith(".com")) {
         return runZ80ComProgram(request, request.programPath, nullptr);

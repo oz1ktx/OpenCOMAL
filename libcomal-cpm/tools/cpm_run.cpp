@@ -1,7 +1,7 @@
 // cpm-run: run a CP/M-80 .COM program (or assemble and run a Z80 source
 // file) from the command line, on the libcomal-cpm Z80/BDOS emulation.
 //
-//   cpm-run [options] PROGRAM.COM [ARGUMENTS...]
+//   cpm-run [options] [PROGRAM.COM [ARGUMENTS...]]
 //
 // The console is the terminal (raw, key by key), a pipe, or a string given
 // with --input. See printUsage() for the options.
@@ -32,13 +32,15 @@ namespace {
 void printUsage(std::FILE* out)
 {
     std::fputs(
-        "Usage: cpm-run [options] PROGRAM.COM [ARGUMENTS...]\n"
+        "Usage: cpm-run [options] [PROGRAM.COM [ARGUMENTS...]]\n"
         "Run a CP/M-80 program on the OpenCOMAL Z80/BDOS emulation.\n"
         "PROGRAM may also be Z80 source (.asm/.z80/.s), assembled with sjasmplus first.\n"
         "ARGUMENTS become the CP/M command tail and default FCBs, as at an A> prompt.\n"
+        "Without PROGRAM, start the CP/M command prompt. EXIT leaves it, Ctrl-\\ kills cpm-run.\n"
         "\n"
         "Options:\n"
-        "  -d, --drive DIR    host folder used as the CP/M drive (default: program's folder)\n"
+        "  -d, --drive DIR    host folder used as the CP/M drive (default: program's folder,\n"
+        "                     or the current folder for the command prompt)\n"
         "  -i, --input TEXT   console input instead of the terminal; escapes \\r \\n \\t \\\\ \\xHH.\n"
         "                     Keys are offered when the program is idle at a prompt; the run\n"
         "                     ends when a program waits for input after TEXT is used up.\n"
@@ -230,13 +232,17 @@ void restoreTerminal()
 void onSignal(int sig)
 {
     restoreTerminal();
+    if (sig == SIGQUIT) {
+        _exit(128 + sig);   // no core dump for a deliberate kill
+    }
     std::signal(sig, SIG_DFL);
     std::raise(sig);
 }
 
 /// Key-by-key input without local echo: the BDOS echoes, as on CP/M.
-/// Ctrl-C still interrupts cpm-run itself.
-void enterRawTerminal()
+/// Ctrl-C still interrupts cpm-run itself, except at the command prompt,
+/// where Ctrl-C and Ctrl-Z belong to CP/M and Ctrl-\\ kills cpm-run.
+void enterRawTerminal(bool commandPrompt)
 {
     if (!::isatty(STDIN_FILENO) || ::tcgetattr(STDIN_FILENO, &gSavedTermios) != 0) {
         return;
@@ -246,6 +252,7 @@ void enterRawTerminal()
     std::signal(SIGINT, onSignal);
     std::signal(SIGTERM, onSignal);
     std::signal(SIGHUP, onSignal);
+    std::signal(SIGQUIT, onSignal);
 
     termios raw = gSavedTermios;
     raw.c_lflag &= static_cast<tcflag_t>(~(ICANON | ECHO));
@@ -253,6 +260,10 @@ void enterRawTerminal()
     raw.c_oflag &= static_cast<tcflag_t>(~OPOST);   // CP/M programs send CR LF themselves
     raw.c_cc[VMIN] = 1;
     raw.c_cc[VTIME] = 0;
+    if (commandPrompt) {
+        raw.c_cc[VINTR] = _POSIX_VDISABLE;
+        raw.c_cc[VSUSP] = _POSIX_VDISABLE;
+    }
     ::tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw);
 }
 
@@ -332,12 +343,8 @@ int main(int argc, char** argv)
             break;
         }
     }
-    if (argi >= argc) {
-        printUsage(stderr);
-        return 2;
-    }
-
-    const QString programPath = QString::fromLocal8Bit(argv[argi++]);
+    const bool commandPrompt = argi >= argc;
+    const QString programPath = commandPrompt ? QString() : QString::fromLocal8Bit(argv[argi++]);
     QString commandTail;
     for (; argi < argc; ++argi) {
         if (!commandTail.isEmpty()) {
@@ -350,6 +357,7 @@ int main(int argc, char** argv)
     StdinConsole stdinConsole;
 
     RunRequest request;
+    request.commandPrompt = commandPrompt;
     request.programPath = programPath;
     request.commandTail = commandTail;
     request.hostDirectory = driveDir;
@@ -374,10 +382,13 @@ int main(int argc, char** argv)
     }
 
     if (!inputText) {
-        enterRawTerminal();
+        enterRawTerminal(commandPrompt);
     }
     const RunResult result = Z80CpmBackend().run(request);
     restoreTerminal();
+    if (commandPrompt) {
+        std::printf("\n");   // the CCP leaves the cursor after the last command
+    }
 
     if (result.assemblyAttempted && !result.assemblyOk) {
         std::fprintf(stderr, "cpm-run: assembly failed\n%s\n", result.assemblyConsoleOutput.toLocal8Bit().constData());

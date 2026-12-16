@@ -95,6 +95,11 @@ private:
     QIcon runActiveIcon_;
     
     // Assembly toolbar actions
+    QAction *stopAction_{nullptr};
+    QAction *breakAction_{nullptr};
+    QAction *continueAction_{nullptr};
+    QAction *stepIntoAction_{nullptr};
+    QAction *stepOverAction_{nullptr};
     QAction *assembleAction_{nullptr};
     QAction *rebuildAction_{nullptr};
 
@@ -105,6 +110,7 @@ private slots:
     void onSaveAs();
     void onCloseTab();
     void onRun();
+    void onCpmPrompt();
     void onStop();
     void onBreak(); // Break handler
     void onStepInto();

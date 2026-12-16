@@ -34,6 +34,8 @@ struct BackendRunContext {
     IBackendExecutionControl *executionControl{nullptr};
     /// Key-by-key console for Z80 programs; when set it replaces z80InputProvider.
     IBackendConsoleInput *z80ConsoleInput{nullptr};
+    /// Start the CP/M command prompt instead of programPath.
+    bool cpmPrompt{false};
 };
 
 struct BackendRunResult {
