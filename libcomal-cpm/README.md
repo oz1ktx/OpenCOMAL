@@ -51,7 +51,17 @@ build/libcomal-cpm/cpm-run -t -i 'PRINT 6*7\r*BYE\r' tests/cpm/bbcbasic/BBCBASIC
 
 The CTests `cpm_*` run the original CP/M binaries in [`tests/cpm`](../tests/cpm/README.md) through `cpm-run`.
 
+## Design Choices
+
+- **CPU core: redcode/Z80** (with Zeta), as git submodules. It is actively maintained, well tested and builds with CMake.
+- **Assembler: `sjasmplus` behind the `IZ80Assembler` adapter.** It is maintained and BSD-licensed, but has many ZX Spectrum
+  features. The adapter keeps those out of OpenCOMAL and lets the assembler be replaced.
+- **Source is always assembled to a `.COM` file first**, then run through the same path as any other `.COM` file.
+- **Drives are host folders, not disk images.** Files are easy to exchange with the host, at the cost of no sector access.
+
 ## See Also
+
+- [Running CP/M programs and Z80 assembly](../docs/CPM_PROGRAMS.md) — user guide
 
 - [`comal-ide`](../comal-ide/README.md) — Qt IDE that consumes this library for assembly workflows
 - [`libcomal-runtime`](../libcomal-runtime/README.md) — COMAL runtime, kept separate from CP/M/Z80 handling

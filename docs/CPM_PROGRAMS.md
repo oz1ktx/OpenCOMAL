@@ -1,0 +1,135 @@
+# Running CP/M programs and Z80 assembly
+
+OpenCOMAL runs CP/M-80 programs (`.COM` files) on an emulated Z80, with CP/M 2.2 system calls and a VT100 terminal.
+You can also write your own programs in Z80 assembly. Both work in the IDE and from the command line.
+
+Programs that have been tried include the CP/M 2.2 tools (PIP, STAT, ED, ASM, LOAD, DDT), BBC BASIC, Microsoft BASIC-80
+and Turbo Pascal 3.01A. See [tests/cpm/README.md](../tests/cpm/README.md) for the details.
+
+## In the IDE
+
+1. Open the `.COM` file. The editor shows its contents as a hex dump.
+2. Click **Run** in the toolbar, or choose Program → Run.
+3. Type in the Console. While the program runs, the Console is its screen and keyboard, at least 80×24 characters.
+4. Leave the program with its own quit command, or click **Stop**.
+
+While the program runs and the Console has focus, Ctrl+letter goes to the program. Ctrl+S, for example, does not save your file.
+Click in the editor to get the IDE shortcuts back.
+
+You can change the font and colours under Settings, in the Output Panel group. `GreenOnBlack` looks like an old phosphor screen.
+
+The IDE cannot pass arguments to a program, such as the file names in `PIP COPY.TXT=TEST.TXT`. Use `cpm-run` for that.
+
+## From the command line
+
+```bash
+build/libcomal-cpm/cpm-run PROGRAM.COM [ARGUMENTS...]
+```
+
+Arguments work as they do at the CP/M `A>` prompt:
+
+```bash
+build/libcomal-cpm/cpm-run -d tests/cpm tests/cpm/cpm22/DUMP.COM TEST.TXT
+```
+
+| Option | Meaning |
+|---|---|
+| `-d DIR` | Use `DIR` as drive A: (default: the program's folder) |
+| `-i TEXT` | Type `TEXT` instead of reading the keyboard; `\r` is Return, `\xHH` is any character |
+| `-m N` | Stop after `N` instructions |
+| `-t` | Log every BDOS and BIOS call |
+
+Ctrl+C and Ctrl+Z act on `cpm-run` itself, so editors that use those keys work better in the IDE.
+
+## Files and drives
+
+CP/M drives are ordinary folders on your computer:
+
+- **A:** is the folder the program is in. To use another folder for all programs, set it in the IDE under
+  Settings → CP/M Drive Mapping, or with `cpm-run -d`.
+- **B:** to **P:** are subfolders of that folder named `B` to `P`, if they exist.
+
+Good to know:
+
+- File names must fit CP/M's 8+3 format, such as `LETTER.TXT`. Files with longer names are not visible to the program.
+- Upper and lower case do not matter. New files get upper-case names.
+- Programs change the real files in the folder, so keep a copy of anything you care about.
+- CP/M text files use CR LF line endings. Convert Linux text files with `unix2dos` first.
+- If a program cannot find its own files, check that the drive setting does not point to another folder.
+
+## Setting up full-screen programs
+
+Many CP/M programs come with an installer that asks which terminal you have. Choose **ANSI** or **VT100**.
+If you see codes like `[2J` or `[0m` on the screen, or text in the wrong places, the program is set up for another terminal.
+
+The special keys send these codes, if the installer asks for them:
+
+| Key | Code | Key | Code |
+|---|---|---|---|
+| Up | `ESC [ A` | Home | `ESC [ H` |
+| Down | `ESC [ B` | End | `ESC [ F` |
+| Right | `ESC [ C` | PgUp / PgDn | `ESC [ 5 ~` / `ESC [ 6 ~` |
+| Left | `ESC [ D` | Ins / Del | `ESC [ 2 ~` / `ESC [ 3 ~` |
+| Backspace | Ctrl-H | Return | Ctrl-M |
+
+### Example: Turbo Pascal 3.01A
+
+Turbo Pascal is not included. Put `TURBO.COM`, `TURBO.MSG`, `TURBO.OVR` and the three `TINST` files in one folder, and keep a
+copy, because `TINST` changes `TURBO.COM`.
+
+1. Run `TINST.COM`.
+2. Press `S` and choose terminal 6, ANSI. Answer `N` to modifying it, and press Return to keep the processor speed.
+3. Press `C` to set up keys. Press the key itself at these entries, then Return. Press only Return at all the others.
+
+   | Entry | Key |
+   |---|---|
+   | 1 Character left | Left |
+   | 3 Character right | Right |
+   | 6 Line up | Up |
+   | 7 Line down | Down |
+   | 12 To left on line | Home |
+   | 13 To right on line | End |
+   | 27 Delete left character | Backspace |
+
+4. Press `Q`, then run `TURBO.COM`.
+
+Do not install PgUp, PgDn, Ins or Del: Turbo Pascal keeps only three characters per key. Use its own keys instead:
+^R and ^C for page up and down, ^V for insert mode, ^G to delete a character. ^K ^D leaves the editor.
+
+## Writing your own programs
+
+Open or create a `.asm`, `.z80` or `.s` file and click **Run**. It is assembled with `sjasmplus` to a `.COM` file in the
+`.opencomal-build` folder next to the source, and then started.
+
+```asm
+        ORG 0100h           ; CP/M programs start here
+        LD  DE,message
+        LD  C,9             ; BDOS function 9: print text up to "$"
+        CALL 5
+        RET                 ; back to CP/M
+
+message:
+        DB  "Hello from the Z80",13,10,"$"
+```
+
+- Program → Assemble builds without running. Errors and the listing are shown in the assembly output panel.
+- Program → Toggle Breakpoint (F9) marks a line. The program pauses there, and the Debug panel shows registers, flags, memory
+  and disassembly. Use the toolbar buttons to step or continue.
+- `cpm-run` accepts source files too.
+
+## What works and what does not
+
+| Area | Support |
+|---|---|
+| BDOS | All CP/M 2.2 functions, 0 to 40. An unknown call stops the program and reports its number |
+| BIOS | Console calls work. The printer and punch discard output, and the reader is always empty |
+| Disk sectors | Reading and writing them directly returns an error, because drives are folders. Disk repair and format tools will not work |
+| Disk images | Not supported. Extract the files to a folder first |
+| `A>` prompt | None: start each program from the IDE or `cpm-run` |
+| User areas | All users see the same files |
+| Hardware ports | Not emulated, so programs written for one particular computer's hardware will not work |
+| Speed | As fast as your computer allows. Games and delays may run too fast |
+
+Memory: programs load at `0100h` and can use memory up to `F000h`, where the system starts.
+
+For how it works inside, see [libcomal-cpm/README.md](../libcomal-cpm/README.md).
