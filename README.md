@@ -11,7 +11,7 @@ This is a modern C++20 reconstruction of OpenCOMAL, originally built for microco
 
 - **Qt6 IDE** with syntax highlighting, multi-tab editor, and integrated run/debug workflow
 - **Full COMAL execution** with modern AST-based runtime, supporting numberless programs
-- **Z80 / CP/M-style assembly path** for assembling and running `.asm` / `.z80` / `.s` and raw `.com` programs
+- **CP/M-80 programs and Z80 assembly** — run real CP/M `.COM` programs such as Turbo Pascal, or write your own in assembly. See [Running CP/M programs and Z80 assembly](docs/CPM_PROGRAMS.md)
 - **Graphical output** via 13 DRAW commands (lines, circles, rectangles, text, color, fill, etc.)
 - **Audio support** (TONE + PLAY with ABC notation subset)
 - **Debug facilities** including breakpoints, variable inspection, call-stack tracing, and SPAWN-based concurrency
@@ -25,7 +25,7 @@ This is a modern C++20 reconstruction of OpenCOMAL, originally built for microco
 - **Variable modification in debugger** — Read-only inspection of variables during breakpoints (planned enhancement)
 - **Windows support** — Currently Linux/Unix only; Windows port requires Qt I/O abstraction work
 - **Conditional breakpoints** — Basic breakpoint support only; conditional variants planned
-- **CP/M compatibility** — The Z80 runtime currently implements only a limited BDOS subset, so many real CP/M `.COM` binaries will not run yet
+- **CP/M compatibility** — Drives are host folders, so programs that need disk images, direct sector access or specific hardware will not run
 - **Find/Replace** — Editor has syntax highlighting and navigation but not Find/Replace (future enhancement)
 
 

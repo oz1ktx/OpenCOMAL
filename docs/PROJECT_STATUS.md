@@ -309,7 +309,7 @@ Investigate supporting Windows by providing optional Qt-backed implementations t
 - `docs/GRAPHICS_COMMANDS.md`
 - `docs/PLAY_COMMAND.md`
 - `docs/comal-keyword-docs.tsv`
-- `docs/future_assembly_addon.md`
+- `docs/CPM_PROGRAMS.md`
 
 ## Related Ongoing Z80/Assembly Work
 

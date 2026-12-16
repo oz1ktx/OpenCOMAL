@@ -42,7 +42,7 @@ bash tests/run_tests.sh                               # COMAL program tests only
 
 ## Z80 / CP/M-80 path (current focus)
 
-- Design and status: `docs/future_assembly_addon.md` (see "Current Status" and "Choices Made So Far").
+- User guide: `docs/CPM_PROGRAMS.md` (keep it current when behavior changes). Design choices: `libcomal-cpm/README.md`.
 - Flow: `.asm`/`.z80`/`.s` → `SjasmplusAssembler` (behind `IZ80Assembler`) → `.COM` → `Z80CpmBackend`.
   Raw `.com` files take the same execution path.
 - CP/M memory layout: program loaded at `0100h`, warm boot at `0000h`, `0005h` holds `JP F000h`,
