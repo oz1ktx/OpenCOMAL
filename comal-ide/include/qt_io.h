@@ -15,7 +15,7 @@
 /// thread on a QWaitCondition when input is needed.
 ///
 /// The GUI connects to the signals and calls provideInput() when the
-/// user enters a line in the Direct Command panel.
+/// user has typed a line in the console terminal.
 class QtIO : public QObject, public comal::runtime::IOInterface {
     Q_OBJECT
 
@@ -24,13 +24,20 @@ public:
 
     // -- IOInterface (called on the worker thread) --------------------
     void print(const std::string& text) override;
+    /// Throws EscapeSignal when cancelInput() ends the wait.
     std::string readLine() override;
     void clearScreen() override;
     void setCursor(int row, int col) override;
 
     // -- Called from the GUI thread -----------------------------------
-    /// Supply the input line that readLine() is waiting for.
+    /// Supply the input line that readLine() is waiting for. Ignored when
+    /// it is not waiting, so a late answer cannot reach a later INPUT.
     void provideInput(const QString &line);
+
+    /// The program is being stopped: end the current readLine() and any
+    /// later one, until resetInput().
+    void cancelInput();
+    void resetInput();
 
 signals:
     /// Emitted when the runtime calls print().
@@ -47,9 +54,12 @@ signals:
     void inputRequested(const QString &prompt);
 
 private:
-    QMutex          inputMutex_;
+    QMutex          readerMutex_;     // one readLine() at a time (SPAWN)
+    QMutex          inputMutex_;      // guards the members below
     QWaitCondition  inputReady_;
     QString         inputLine_;
+    bool            waiting_{false};
     bool            inputAvailable_{false};
+    bool            cancelled_{false};
     QString         pendingPrompt_;   // text since last newline
 };

@@ -48,6 +48,7 @@ add_executable(comal-ide
     src/code_editor_panel.cpp
     src/comal_lsp_client.cpp
     src/direct_command_panel.cpp
+    src/terminal_line_editor.cpp
     src/graphics_panel.cpp
     src/debug_panel.cpp
     src/debug_adapter.cpp
@@ -63,6 +64,7 @@ add_executable(comal-ide
     include/code_editor_panel.h
     include/comal_lsp_client.h
     include/direct_command_panel.h
+    include/terminal_line_editor.h
     include/graphics_panel.h
     include/debug_panel.h
     include/debug_adapter.h
@@ -129,10 +131,12 @@ find_package(Qt6 REQUIRED COMPONENTS Test)
 add_executable(test_z80_terminal_keyboard
     tests/test_z80_terminal_keyboard.cpp
     src/direct_command_panel.cpp
+    src/terminal_line_editor.cpp
     src/run_worker.cpp
     src/language_backend.cpp
     src/qt_io.cpp
     include/direct_command_panel.h
+    include/terminal_line_editor.h
     include/run_worker.h
     include/qt_io.h
 )
@@ -153,5 +157,35 @@ target_link_libraries(test_z80_terminal_keyboard PRIVATE
 )
 add_test(NAME z80_terminal_keyboard COMMAND test_z80_terminal_keyboard)
 set_tests_properties(z80_terminal_keyboard PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    TIMEOUT 60)
+
+# COMAL INPUT is answered in the console terminal.
+add_executable(test_comal_terminal_input
+    tests/test_comal_terminal_input.cpp
+    src/direct_command_panel.cpp
+    src/terminal_line_editor.cpp
+    src/run_worker.cpp
+    src/language_backend.cpp
+    src/qt_io.cpp
+    include/direct_command_panel.h
+    include/terminal_line_editor.h
+    include/run_worker.h
+    include/qt_io.h
+)
+target_include_directories(test_comal_terminal_input PRIVATE
+    include
+    ${CMAKE_SOURCE_DIR}/libcomal-runtime/include
+)
+target_link_libraries(test_comal_terminal_input PRIVATE
+    Qt6::Widgets
+    Qt6::Test
+    qtermwidget6
+    comal-runtime
+    comal-cpm
+    comal-graphics
+)
+add_test(NAME comal_terminal_input COMMAND test_comal_terminal_input)
+set_tests_properties(comal_terminal_input PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     TIMEOUT 60)

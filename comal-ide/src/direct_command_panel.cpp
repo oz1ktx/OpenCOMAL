@@ -13,6 +13,7 @@
 #include <QKeyEvent>
 #include <QSocketNotifier>
 #include <QStyle>
+#include <QTimer>
 
 #include <cerrno>
 #include <cmath>
@@ -58,6 +59,8 @@ void configureTerminalPty(int fd)
 
 DirectCommandPanel::DirectCommandPanel(QWidget *parent)
     : QWidget(parent)
+    , lineEditor_([this](const QString &text) { writeTerminal(text); output_->scrollToEnd(); },
+                  [this](const QString &line) { emit inputEntered(line); })
 {
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(2, 2, 2, 2);
@@ -69,6 +72,7 @@ DirectCommandPanel::DirectCommandPanel(QWidget *parent)
     output_->setScrollBarPosition(QTermWidget::ScrollBarRight);
     output_->setHistorySize(2000);
     output_->setMargin(kTerminalMargin);
+    output_->setConfirmMultilinePaste(false);   // a warning meant for shells
     applyColorScheme(defaultColorScheme());
     output_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(output_, &QTermWidget::customContextMenuRequested,
@@ -85,9 +89,15 @@ DirectCommandPanel::DirectCommandPanel(QWidget *parent)
 
     // In teletype mode keystrokes are not echoed or sent anywhere by the
     // widget itself; they arrive here and go to a running program only.
+    // So do the terminal's replies to queries such as the cursor position.
     connect(output_, &QTermWidget::sendData, this, [this](const char *data, int length) {
-        if (programKeyboard_ && length > 0) {
+        if (length <= 0) {
+            return;
+        }
+        if (programKeyboard_) {
             emit programKeys(QByteArray(data, length));
+        } else if (comalProgram_) {
+            lineEditor_.feed(QByteArray(data, length));
         }
     });
 
@@ -98,6 +108,7 @@ DirectCommandPanel::DirectCommandPanel(QWidget *parent)
     promptLabel_ = new QLabel(tr(">"), this);
     promptLabel_->setFont(QFont("Monospace", 10));
     input_ = new QLineEdit(this);
+    input_->setObjectName(QStringLiteral("commandInput"));
     input_->setFont(QFont("Monospace", 10));
     input_->setPlaceholderText(tr("Enter COMAL command..."));
     inputLayout->addWidget(promptLabel_);
@@ -147,7 +158,10 @@ void DirectCommandPanel::flushTerminal()
 
 void DirectCommandPanel::appendOutput(const QString &text)
 {
+    // Only SPAWNed procedures can print while INPUT waits.
+    lineEditor_.moveToEnd();
     writeTerminal(text);
+    lineEditor_.restart();
     output_->scrollToEnd();
 }
 
@@ -170,34 +184,28 @@ void DirectCommandPanel::onCommandEntered()
     emit lineEntered(cmd);
 }
 
-void DirectCommandPanel::setInputEnabled(bool enabled)
+void DirectCommandPanel::beginComalProgram()
 {
-    inputForProgram_ = enabled;
-    // Input line is always enabled for direct commands;
-    // this flag just tracks whether a running program wants input.
-    if (enabled)
-        input_->setFocus();
+    comalProgram_ = true;
+    if (input_->hasFocus()) {
+        focusTerminal();   // Qt would pick the next widget, perhaps the editor
+    }
+    inputRow_->setEnabled(false);
 }
 
-bool DirectCommandPanel::isInputForProgram() const
+void DirectCommandPanel::endComalProgram()
 {
-    return inputForProgram_;
+    lineEditor_.cancel();
+    comalProgram_ = false;
+    inputRow_->setEnabled(true);
 }
 
-void DirectCommandPanel::showInputMarker(const QString &prompt)
+void DirectCommandPanel::requestLine(const QString &prompt)
 {
-    if (!prompt.isEmpty())
-        promptLabel_->setText(prompt);
-    else
-        promptLabel_->setText(tr(">"));
-}
-
-void DirectCommandPanel::echoInput(const QString &text)
-{
-    writeTerminal(text + "\r\n");
-    output_->scrollToEnd();
-
-    promptLabel_->setText(tr(">"));
+    beginComalProgram();
+    inputPrompt_ = prompt;
+    focusTerminal();
+    lineEditor_.begin(output_->screenColumnsCount(), output_->screenLinesCount());
 }
 
 void DirectCommandPanel::showOutputContextMenu(const QPoint &pos)
@@ -228,7 +236,10 @@ void DirectCommandPanel::clearOutput()
 {
     pendingOutput_.clear();
     output_->clear();
-    promptLabel_->setText(tr(">"));
+    if (isReadingLine()) {
+        writeTerminal(inputPrompt_);
+        lineEditor_.restart();
+    }
 }
 
 void DirectCommandPanel::saveOutput()
@@ -270,6 +281,26 @@ bool DirectCommandPanel::eventFilter(QObject *watched, QEvent *event)
             event->accept();
             return true;
         }
+    }
+    if (isReadingLine() && (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress)) {
+        // Copy and Paste act on the terminal here, not on the editor.
+        auto *key = static_cast<QKeyEvent *>(event);
+        const bool copy = key->matches(QKeySequence::Copy);
+        if (copy || key->matches(QKeySequence::Paste)) {
+            event->accept();
+            if (event->type() == QEvent::KeyPress && !copy) {
+                output_->pasteClipboard();
+            } else if (event->type() == QEvent::KeyPress && !output_->selectedText().isEmpty()) {
+                output_->copyClipboard();
+            }
+            return true;
+        }
+    }
+    if (isReadingLine() && event->type() == QEvent::Resize) {
+        // Once the terminal has handled it.
+        QTimer::singleShot(0, this, [this] {
+            lineEditor_.resized(output_->screenColumnsCount(), output_->screenLinesCount());
+        });
     }
     return QWidget::eventFilter(watched, event);
 }
