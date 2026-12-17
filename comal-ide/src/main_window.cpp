@@ -169,10 +169,8 @@ MainWindow::MainWindow(QWidget *parent)
             QString("\033[%1;%2H").arg(r).arg(c));
     }, Qt::QueuedConnection);
 
-    connect(persistentIO_, &QtIO::inputRequested, directCommand_, [this](const QString &prompt) {
-        directCommand_->showInputMarker(prompt);
-        directCommand_->setInputEnabled(true);
-    }, Qt::QueuedConnection);
+    connect(persistentIO_, &QtIO::inputRequested, this, &MainWindow::onInputRequested,
+            Qt::QueuedConnection);
 
     // LSP client setup
     lspClient_ = new ComalLspClient(this);
@@ -513,6 +511,15 @@ void MainWindow::createPanels()
     connect(directCommand_, &DirectCommandPanel::lineEntered,
             this, &MainWindow::onDirectCommand);
 
+    // A line typed in the console terminal for COMAL INPUT
+    connect(directCommand_, &DirectCommandPanel::inputEntered, this, [this](const QString &line) {
+        if (!worker_ || !worker_->isRunning())
+            return;
+        if (worker_->isSuspended())
+            stateLabel_->setText(tr("Paused"));   // Break was pressed during INPUT
+        worker_->io()->provideInput(line);
+    });
+
     // Keys typed in the console terminal while a Z80 program runs
     connect(directCommand_, &DirectCommandPanel::programKeys, this, [this](const QByteArray &keys) {
         if (worker_ && worker_->isRunning())
@@ -584,11 +591,7 @@ void MainWindow::connectRunWorker()
                 QString("\033[%1;%2H").arg(r).arg(c));
         }, Qt::QueuedConnection);
 
-        // Input request: show marker in output and enable the input line
-        connect(io, &QtIO::inputRequested, directCommand_, [this](const QString &prompt) {
-            directCommand_->showInputMarker(prompt);
-            directCommand_->setInputEnabled(true);
-        }, Qt::QueuedConnection);
+        connect(io, &QtIO::inputRequested, this, &MainWindow::onInputRequested, Qt::QueuedConnection);
     }
 
     // Execution finished / error
@@ -736,8 +739,8 @@ void MainWindow::onStop()
 {
     if (worker_ && worker_->isRunning()) {
         worker_->requestStop();
-        // Also unblock readLine if it's waiting for input
-        worker_->io()->provideInput("");
+        if (directCommand_->isReadingLine())
+            directCommand_->endComalProgram();
         stateLabel_->setText(tr("Stopping..."));
     }
 }
@@ -745,9 +748,11 @@ void MainWindow::onStop()
 void MainWindow::beginProgramConsole(LanguageId language)
 {
     // Z80 programs read the keyboard key by key from the terminal (CP/M
-    // console); COMAL keeps the line-based input field.
-    if (language != LanguageId::Z80Assembly)
+    // console); COMAL programs read whole lines from it (INPUT).
+    if (language != LanguageId::Z80Assembly) {
+        directCommand_->beginComalProgram();
         return;
+    }
     directCommandDock_->show();
     directCommandDock_->raise();
     directCommand_->setProgramKeyboard(true);
@@ -757,6 +762,18 @@ void MainWindow::endProgramConsole()
 {
     if (directCommand_->isProgramKeyboard())
         directCommand_->setProgramKeyboard(false);
+    directCommand_->endComalProgram();
+}
+
+void MainWindow::onInputRequested(const QString &prompt)
+{
+    if (!worker_ || !worker_->isRunning())
+        return;
+    directCommandDock_->show();
+    directCommandDock_->raise();
+    directCommand_->requestLine(prompt);
+    if (worker_->isSuspended())
+        stateLabel_->setText(tr("Will pause after INPUT"));
 }
 
 void MainWindow::onRunFinished()
@@ -765,7 +782,6 @@ void MainWindow::onRunFinished()
     lastActionWasDirectCommand_ = false;
     stateLabel_->setText(tr("Ready"));
     updateRunActionVisual(false);
-    directCommand_->setInputEnabled(false);
     endProgramConsole();
     codeEditor_->clearExecutionHighlight();
 
@@ -775,6 +791,9 @@ void MainWindow::onRunFinished()
 
 void MainWindow::onRunError(const QString &message, int lineNumber)
 {
+    const bool completedDirectCommand = lastActionWasDirectCommand_;
+    lastActionWasDirectCommand_ = false;
+    endProgramConsole();   // first, so the message follows an unfinished INPUT
     QString msg = "\nERROR: " + message;
     if (lineNumber > 0)
         msg += " (line " + QString::number(lineNumber) + ")";
@@ -782,8 +801,8 @@ void MainWindow::onRunError(const QString &message, int lineNumber)
     directCommand_->appendOutput(msg);
     stateLabel_->setText(tr("Error"));
     updateRunActionVisual(false);
-    directCommand_->setInputEnabled(false);
-    endProgramConsole();
+    if (completedDirectCommand)
+        directCommand_->focusInput();
 
     codeEditor_->clearExecutionHighlight();
     if (lineNumber > 0)
@@ -797,33 +816,24 @@ void MainWindow::onExecutionPaused(int lineNumber)
     if (codeEditor_->currentLanguage() == LanguageId::Comal) {
         debug_->clearZ80State();
     }
-    stateLabel_->setText(tr("Paused"));
+    stateLabel_->setText(directCommand_->isReadingLine() ? tr("Will pause after INPUT") : tr("Paused"));
 }
 
 void MainWindow::onDirectCommand(const QString &command)
 {
-    // If a program is running and waiting for input, feed it
-    if (worker_ && worker_->isRunning()) {
-        if (directCommand_->isInputForProgram()) {
-            // COMAL INPUT; Z80 programs read keys from the terminal instead.
-            directCommand_->echoInput(command);
-            directCommand_->setInputEnabled(false);
-            worker_->io()->provideInput(command);
-        }
+    if (worker_ && worker_->isRunning())
         return;
-    }
 
-    // Otherwise, execute as a direct COMAL command
     lastActionWasDirectCommand_ = true;
     if (!worker_) {
         worker_ = new RunWorker(this);
         worker_->setGraphicsScene(persistentScene_.get());
-        worker_->setExternalInterpreter(persistentInterp_);
+        worker_->setExternalInterpreter(persistentInterp_, persistentIO_);
         worker_->setLanguage(LanguageId::Comal);
         connectRunWorker();
     } else {
         // Reuse existing worker; just set external interpreter again to ensure consistency
-        worker_->setExternalInterpreter(persistentInterp_);
+        worker_->setExternalInterpreter(persistentInterp_, persistentIO_);
         worker_->setLanguage(LanguageId::Comal);
     }
     debug_->clearZ80State();
@@ -968,7 +978,7 @@ void MainWindow::onBreak()
     if (!worker_ || !worker_->isRunning())
         return;
     worker_->requestBreak();
-    stateLabel_->setText(tr("Paused (Break)"));
+    stateLabel_->setText(directCommand_->isReadingLine() ? tr("Will pause after INPUT") : tr("Paused (Break)"));
 }
 
 void MainWindow::onContinue()

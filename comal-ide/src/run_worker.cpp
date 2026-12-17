@@ -158,16 +158,15 @@ RunWorker::~RunWorker()
     }
 }
 
-void RunWorker::setExternalInterpreter(std::shared_ptr<comal::runtime::Interpreter> interp)
+void RunWorker::setExternalInterpreter(std::shared_ptr<comal::runtime::Interpreter> interp, QtIO *io)
 {
     externalInterp_ = interp;
+    externalIo_ = io;
     if (externalInterp_) {
         externalInterp_->setSceneChangedCallback([this]() {
             queueSceneChanged();
         });
     }
-    // Note: The external interpreter should already have a QtIO backend
-    // configured by MainWindow before being passed here.
 }
 
 void RunWorker::queueSceneChanged()
@@ -201,6 +200,10 @@ void RunWorker::setDirectCommand(const QString &command)
 {
     directCmd_ = command;
     source_.clear();
+    // The interpreter is reused: forget a Stop or Break of the last command.
+    getInterp()->interrupt().reset();
+    getInterp()->resume();
+    io()->resetInput();
     resetZ80ExecutionState();
     sceneSignalPending_.store(false, std::memory_order_release);
     sceneSignalDirty_.store(false, std::memory_order_release);
@@ -247,9 +250,8 @@ void RunWorker::requestStop()
 
     // Ensure we wake up if suspended (break mode) so the interrupt can be processed.
     getInterp()->resume();
-    if (io_)
-        io_->provideInput("");
     getInterp()->interrupt().request();
+    io()->cancelInput();   // ends INPUT
 }
 
 void RunWorker::provideZ80Keys(const QByteArray &keys)
@@ -293,11 +295,9 @@ void RunWorker::requestBreak()
         return;
     }
 
-    // Request a cooperative pause. If the interpreter is currently blocked
-    // waiting for input, wake it so it can reach the suspend point and pause.
+    // Request a cooperative pause before the next statement. An INPUT that
+    // is waiting for the user is completed first.
     getInterp()->suspend();
-    if (io_)
-        io_->provideInput("");
 }
 
 void RunWorker::requestContinue()

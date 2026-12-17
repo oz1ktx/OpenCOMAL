@@ -1,0 +1,263 @@
+// End-to-end check of COMAL INPUT in the IDE: the program asks, the user
+// types the answer in the console terminal, and the program gets the line.
+// Runs on the offscreen platform.
+
+#include "direct_command_panel.h"
+#include "qt_io.h"
+#include "run_worker.h"
+
+#include <qtermwidget.h>
+
+#include <QApplication>
+#include <QClipboard>
+#include <QElapsedTimer>
+#include <QLineEdit>
+#include <QTest>
+
+#include <functional>
+#include <iostream>
+
+namespace {
+
+int gFailed = 0;
+
+void check(bool condition, const char* what)
+{
+    std::cout << "  " << what << "... " << (condition ? "OK" : "FAIL") << "\n";
+    if (!condition) {
+        ++gFailed;
+    }
+}
+
+bool waitFor(const std::function<bool()>& condition, int timeoutMs = 5000)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (!condition()) {
+        if (timer.elapsed() > timeoutMs) {
+            return false;
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    return true;
+}
+
+/// Console and worker, connected as in MainWindow.
+struct Session {
+    DirectCommandPanel panel;
+    RunWorker worker;
+    QString output;   // what the program printed; excludes what was typed
+    QString error;
+    int questions{0};
+    bool finished{false};
+
+    explicit Session(const QString& source)
+    {
+        QtIO* io = worker.io();
+        QObject::connect(io, &QtIO::textOutput, &panel, [this](const QString& text) {
+            output += text;
+            panel.appendOutput(text);
+        }, Qt::QueuedConnection);
+        QObject::connect(io, &QtIO::cursorMoved, &panel, [this](int row, int column) {
+            panel.appendOutput(QStringLiteral("\x1b[%1;%2H").arg(row).arg(column));
+        }, Qt::QueuedConnection);
+        QObject::connect(io, &QtIO::inputRequested, &panel, [this](const QString& prompt) {
+            ++questions;
+            panel.requestLine(prompt);
+        }, Qt::QueuedConnection);
+        QObject::connect(&panel, &DirectCommandPanel::inputEntered, io, &QtIO::provideInput);
+        QObject::connect(&worker, &RunWorker::finished, &panel, [this] {
+            finished = true;
+            panel.endComalProgram();
+        }, Qt::QueuedConnection);
+        QObject::connect(&worker, &RunWorker::errorOccurred, &panel, [this](const QString& message) {
+            finished = true;
+            error = message;
+            panel.endComalProgram();
+        }, Qt::QueuedConnection);
+
+        panel.resize(800, 400);
+        panel.show();
+        worker.setLanguage(LanguageId::Comal);
+        worker.setSource(source);
+        panel.beginComalProgram();
+        worker.start();
+    }
+
+    ~Session()
+    {
+        worker.requestStop();
+        worker.wait(5000);
+    }
+
+    QTermWidget* terminal() { return panel.findChild<QTermWidget*>(); }
+    QWidget* keyboardTarget() { return terminal()->focusProxy() ? terminal()->focusProxy() : terminal(); }
+
+    /// The visible screen, one string per line.
+    QStringList screen()
+    {
+        QTermWidget* term = terminal();
+        const int top = term->historyLinesCount();
+        term->setSelectionStart(top, 0);
+        term->setSelectionEnd(top + term->screenLinesCount() - 1, term->screenColumnsCount() - 1);
+        return term->selectedText(true).split('\n');
+    }
+
+    bool asked(int count = 1) { return waitFor([&] { return questions >= count; }); }
+    bool shows(const QString& text) { return waitFor([&] { return screen().join('\n').contains(text); }); }
+    bool printed(const QString& text) { return waitFor([&] { return output.contains(text); }); }
+    bool ended() { return waitFor([&] { return finished; }); }
+
+    void type(const QString& text) { QTest::keyClicks(keyboardTarget(), text); }
+    void press(Qt::Key key, int count = 1)
+    {
+        while (count-- > 0) {
+            QTest::keyClick(keyboardTarget(), key);
+        }
+    }
+};
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    QApplication app(argc, argv);
+    std::cout << "Running COMAL terminal INPUT tests\n";
+
+    {
+        Session s(QStringLiteral("INPUT \"Name: \": name$\nPRINT \"<\";name$;\">\"\n"
+                                 "INPUT \"Two numbers: \": a,b\nPRINT \"Sum\";a+b\n"));
+        auto* box = s.panel.findChild<QLineEdit*>(QStringLiteral("commandInput"));
+        check(s.asked(), "INPUT asks in the terminal");
+        check(!box->isEnabled(), "the command box is off while a program runs");
+        s.type(QStringLiteral("Grace"));
+        check(s.shows(QStringLiteral("Name: Grace")), "typed text appears after the prompt");
+        s.press(Qt::Key_Return);
+        check(s.printed(QStringLiteral("Grace")) && s.asked(2), "the program gets the line");
+        s.type(QStringLiteral("30,12"));
+        s.press(Qt::Key_Return);
+        check(s.printed(QStringLiteral("42")), "one line answers several variables");
+        check(s.ended() && box->isEnabled(), "the command box is back when the program ends");
+    }
+
+    {
+        Session s(QStringLiteral("INPUT \"> \": a$\nPRINT \"[\"+a$+\"]\"\n"));
+        s.asked();
+        s.type(QStringLiteral("Xbcdez"));
+        s.press(Qt::Key_Backspace);            // Xbcde
+        s.press(Qt::Key_Home);
+        s.press(Qt::Key_Delete);               // bcde
+        s.type(QStringLiteral("a"));           // abcde
+        s.press(Qt::Key_End);
+        s.press(Qt::Key_Left);
+        s.press(Qt::Key_Up);                   // does nothing
+        s.type(QStringLiteral("-"));           // abcd-e
+        s.press(Qt::Key_Right);
+        s.type(QString::fromUtf8(" æøå"));
+        check(s.shows(QString::fromUtf8("> abcd-e æøå")), "the screen follows the editing");
+        s.press(Qt::Key_Return);
+        check(s.printed(QString::fromUtf8("[abcd-e æøå]")), "cursor keys, Delete and Backspace edit the line");
+    }
+
+    {
+        Session s(QStringLiteral("INPUT \"A: \": a$\nPRINT \"[\"+a$+\"]\"\n"));
+        s.asked();
+        s.press(Qt::Key_Return);
+        check(s.asked(2), "an empty line is an answer (INPUT asks again)");
+        s.press(Qt::Key_Return);
+        check(s.printed(QStringLiteral("[]")), "a second empty line gives an empty string");
+    }
+
+    {
+        // 10;20 is in the middle of the screen; the text around it must stay.
+        Session s(QStringLiteral("PAGE\nCURSOR 12,1\nPRINT \"BELOW\"\nCURSOR 10,20\nINPUT \"Age: \": age\n"
+                                 "PRINT \"Next\";age+1\n"));
+        s.asked();
+        s.type(QStringLiteral("41"));
+        check(waitFor([&] { return s.screen().value(9).indexOf(QStringLiteral("Age: 41")) == 19; })
+                  && s.screen().value(11).startsWith(QStringLiteral("BELOW")),
+              "INPUT works at a CURSOR position");
+        s.press(Qt::Key_Return);
+        check(s.printed(QStringLiteral("42")) && s.shows(QStringLiteral("Next")), "the number is read");
+    }
+
+    {
+        // A line that wraps at the bottom of the screen, edited near its start.
+        Session s(QStringLiteral("FOR i:=1 TO 60 DO PRINT i\nINPUT \"Long: \": a$\nPRINT \"[\"+a$+\"]\"\n"));
+        s.asked();
+        const int columns = s.terminal()->screenColumnsCount();
+        const QString text = QString(columns, QLatin1Char('m')) + QStringLiteral("END");
+        s.type(text);
+        s.press(Qt::Key_Home);
+        s.type(QStringLiteral("S"));
+        s.press(Qt::Key_End);
+        s.press(Qt::Key_Backspace);
+        check(waitFor([&] {   // the terminal returns a wrapped line as one
+                  const QStringList lines = s.screen();
+                  const QStringList answer = lines.filter(QStringLiteral("Long: "));
+                  return answer.size() == 1
+                      && answer[0].trimmed() == QStringLiteral("Long: S") + text.chopped(1)
+                      && lines.value(lines.indexOf(answer[0]) - 1) == QStringLiteral("60");
+              }), "a long line wraps and scrolls");
+        s.panel.resize(600, 400);
+        QTest::qWait(100);
+        s.type(QStringLiteral("D"));
+        s.press(Qt::Key_Return);
+        check(s.printed(QStringLiteral("[S") + text + QStringLiteral("]")), "it is read in full after a resize");
+    }
+
+    {
+        Session s(QStringLiteral("INPUT \"A: \": a$\nINPUT \"B: \": b$\nPRINT a$+\"/\"+b$\n"));
+        s.asked();
+        QApplication::clipboard()->setText(QStringLiteral("one\ntwo\n"));
+        QTest::keyClick(s.keyboardTarget(), Qt::Key_V, Qt::ControlModifier);
+        check(s.printed(QStringLiteral("one/two")), "pasted lines answer one INPUT each");
+        check(s.shows(QStringLiteral("B: two")), "and appear at their prompts");
+    }
+
+    {
+        Session s(QStringLiteral("INPUT \"A: \": a$\nPRINT \"[\"+a$+\"]\"\n"));
+        s.asked();
+        s.type(QStringLiteral("abc"));
+        s.shows(QStringLiteral("A: abc"));
+        s.panel.clearOutputPanel();
+        check(waitFor([&] { return s.screen().value(0).startsWith(QStringLiteral("A: abc")); }),
+              "Clear keeps the question and the answer so far");
+        s.panel.appendOutput(QStringLiteral("\nother\n"));
+        s.type(QStringLiteral("d"));
+        check(waitFor([&] { return s.screen().value(2).startsWith(QStringLiteral("abcd")); }),
+              "other output does not mix with the answer");
+        s.press(Qt::Key_Return);
+        check(s.printed(QStringLiteral("[abcd]")), "the answer is complete");
+    }
+
+    {
+        Session s(QStringLiteral("INPUT \"A: \": a$\nPRINT \"AFTER\"\n"));
+        s.asked();
+        s.type(QStringLiteral("abc"));
+        s.worker.requestStop();
+        check(s.ended() && s.error.isEmpty(), "Stop ends a waiting INPUT");
+        check(!s.output.contains(QStringLiteral("AFTER")) && s.questions == 1, "nothing runs after Stop");
+        s.panel.appendOutput(QStringLiteral("READY"));
+        check(waitFor([&] { return s.screen().filter(QStringLiteral("READY")).value(0).startsWith(QStringLiteral("READY")); }),
+              "later output starts on a new line");
+    }
+
+    {
+        Session s(QStringLiteral("INPUT \"A: \": a$\nPRINT \"[\"+a$+\"]\"\n"));
+        s.asked();
+        s.worker.requestBreak();
+        QTest::qWait(100);
+        check(s.questions == 1, "Break does not answer INPUT");
+        s.type(QStringLiteral("abc"));
+        s.press(Qt::Key_Return);
+        QTest::qWait(200);
+        check(!s.finished && !s.output.contains(QStringLiteral("[")), "the program pauses after the answer");
+        s.worker.requestContinue();
+        check(s.printed(QStringLiteral("[abc]")) && s.ended(), "Continue goes on with the answer");
+    }
+
+    std::cout << (gFailed == 0 ? "All passed\n" : "Some tests FAILED\n");
+    return gFailed == 0 ? 0 : 1;
+}

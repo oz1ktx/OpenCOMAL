@@ -29,7 +29,8 @@ public:
 
     /// Set an external (persistent) interpreter to use instead of creating a new one.
     /// If set before start(), this interpreter will be reused across multiple runs.
-    void setExternalInterpreter(std::shared_ptr<comal::runtime::Interpreter> interp);
+    /// @p io is the I/O backend that @p interp already uses.
+    void setExternalInterpreter(std::shared_ptr<comal::runtime::Interpreter> interp, QtIO *io);
 
     /// Set the source code to execute (call before start()).
     void setSource(const QString &source);
@@ -53,7 +54,8 @@ public:
     void setGraphicsScene(comal::graphics::Scene* scene);
 
     /// Access the QtIO backend (for signal/slot wiring).
-    QtIO *io() const { return io_; }
+    /// The I/O backend of the interpreter that runs.
+    QtIO *io() const { return externalInterp_ ? externalIo_ : io_; }
 
     /// Access the interpreter's graphics scene (for rendering after signals).
     const comal::graphics::Scene& graphicsScene() const;
@@ -157,6 +159,7 @@ private:
 
     std::unique_ptr<comal::runtime::Interpreter> interp_;
     std::shared_ptr<comal::runtime::Interpreter> externalInterp_;
+    QtIO *externalIo_{nullptr};   // owned by externalInterp_
     QtIO    *io_;       // owned by interp_ via setIO()
     QString  source_;
     QString  directCmd_;

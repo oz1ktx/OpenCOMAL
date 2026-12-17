@@ -48,6 +48,7 @@ private:
     void startSingleStepRun(const QString &title);
     void beginProgramConsole(LanguageId language);  // Z80: terminal becomes the keyboard
     void endProgramConsole();
+    void onInputRequested(const QString &prompt);   // COMAL INPUT
     
     // Settings persistence
     void saveWindowState();

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "terminal_line_editor.h"
+
 #include <QByteArray>
 #include <QSize>
 #include <QWidget>
@@ -9,11 +11,12 @@ class QLineEdit;
 class QLabel;
 class QSocketNotifier;
 
-// Combined output log + command input (REPL).
-// Upper area: terminal (PRINT, errors, Z80 console).
-// Lower area: single-line input for direct COMAL commands and COMAL INPUT.
-// While a Z80 program runs, the terminal itself is the keyboard: keys go
-// straight to the program (programKeys) and the input line is hidden.
+// Console of running programs + box for direct commands.
+// Upper area: terminal (PRINT, INPUT, errors, Z80 console).
+// Lower area: single-line box for direct COMAL commands, used when idle.
+// COMAL INPUT reads a line typed in the terminal (requestLine/inputEntered).
+// A Z80 program gets the terminal's keys directly (programKeys) and the box
+// is hidden.
 class DirectCommandPanel : public QWidget {
     Q_OBJECT
 
@@ -23,14 +26,18 @@ public:
     void appendOutput(const QString &text);
     void clearOutputPanel();
     void focusInput();
-    void setInputEnabled(bool enabled);
-    bool isInputForProgram() const;
 
-    /// Show the input block marker in the output and set prompt in input line.
-    void showInputMarker(const QString &prompt);
+    /// A COMAL program runs: the command box is disabled, and keys typed in
+    /// the terminal are kept for its next INPUT.
+    void beginComalProgram();
+    /// It ended or is being stopped: drop an unfinished INPUT.
+    void endComalProgram();
 
-    /// Echo user input into the output area (replacing the block marker).
-    void echoInput(const QString &text);
+    /// COMAL INPUT: let the user type a line in the terminal, at the cursor.
+    /// The answer arrives as inputEntered(). @p prompt is the text already
+    /// shown before it; it is only needed to show it again after Clear.
+    void requestLine(const QString &prompt);
+    bool isReadingLine() const { return lineEditor_.isActive(); }
 
     /// Apply font to output panel
     void applyFont(const QFont &font);
@@ -51,14 +58,19 @@ public:
     void focusTerminal();
 
 signals:
+    /// A direct command from the command box.
     void lineEntered(const QString &line);
+
+    /// The answer to requestLine(); may be empty.
+    void inputEntered(const QString &line);
 
     /// Keys typed in the terminal while setProgramKeyboard(true), as the
     /// terminal encodes them (Return = CR, Backspace = BS, arrows = ESC sequences).
     void programKeys(const QByteArray &keys);
 
 protected:
-    /// Lets Ctrl+letter reach a running program instead of the menu shortcuts.
+    /// Keeps keys meant for a running program from the menu shortcuts, and
+    /// follows changes of the terminal's size.
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:
@@ -84,6 +96,8 @@ private:
     QLineEdit *input_;
     QLabel    *promptLabel_;
     QWidget   *inputRow_;
-    bool inputForProgram_{false};
+    TerminalLineEditor lineEditor_;
+    QString inputPrompt_;
+    bool comalProgram_{false};
     bool programKeyboard_{false};
 };
