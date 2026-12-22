@@ -109,7 +109,6 @@ set(CPACK_DEBIAN_PACKAGE_RECOMMENDS
 set(CPACK_RPM_SPEC_MORE_DEFINE
     "Requires: qt6-qtbase
 Requires: qt6-qtsvg
-Requires: qt6-qtmultimedia
 Requires: qscintilla-qt6
 Requires: qtermwidget
 Requires: ncurses

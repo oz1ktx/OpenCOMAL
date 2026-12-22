@@ -1,108 +1,76 @@
-/// Minimal header for libcomal-sound (stub)
+/// Sound for COMAL: TONE and PLAY.
+///
+/// One Player per process plays everything in the order it was asked for:
+/// tunes (PLAY, ABC notation, played by FluidSynth) and tones (TONE, samples
+/// generated here). Both are mixed into one audio output in render(), which
+/// FluidSynth's audio driver calls. There is no other playback thread.
 #pragma once
 
-#include <string>
-#include <vector>
-#include <atomic>
-#include <algorithm>
-#include <mutex>
-#include <thread>
-#include <memory>
-#include <future>
-#include <deque>
-#include <condition_variable>
-#include <unordered_map>
+#include <chrono>
 #include <cstdint>
+#include <memory>
+#include <string>
 
 namespace comal::sound {
 
-class PlaybackTracker;
+struct PlayerOptions {
+    /// FluidSynth audio drivers to try, comma-separated ("pipewire,alsa").
+    /// "none": no output, a clock thread keeps time (tests, headless).
+    /// "manual": no output and no clock; call render() yourself (unit tests).
+    std::string drivers;
+    /// SoundFont for PLAY. Empty: look in the usual places.
+    std::string soundFont;
 
-struct PlaySpec {
-    std::string name;
-    double duration = 0.0;
-    std::vector<double> params;
-    bool async = false;
+    /// From COMAL_FLUID_AUDIO_DRIVER and COMAL_SF2.
+    static PlayerOptions fromEnvironment();
 };
 
-class Engine {
+class Player {
 public:
-    Engine();
-    ~Engine();
-    void init();
-    // Returns a shared_future handle that will be set when playback finishes.
-    std::shared_ptr<std::shared_future<void>> play(const PlaySpec& spec);
-    // Stop active playback without shutting down the service thread.
-    void stopActive();
-    // Stop any active playback and join background threads.
+    /// Identifies one TONE or PLAY; see done().
+    using Ticket = std::uint64_t;
+
+    explicit Player(PlayerOptions options = PlayerOptions::fromEnvironment());
+    ~Player();
+    Player(const Player&) = delete;
+    Player& operator=(const Player&) = delete;
+
+    /// The process-wide player, created on first use (this loads the SoundFont).
+    static Player& instance();
+    /// The process-wide player, or nullptr if nothing has played yet.
+    static Player* existing();
+
+    /// PLAY: queue a tune in ABC notation. Tempo and note length (Q:, L:)
+    /// carry over to the next tune, until stop().
+    Ticket playTune(const std::string& abc);
+
+    /// TONE: queue a sine tone.
+    Ticket playTone(double frequencyHz, double durationMs);
+
+    /// Whether everything up to and including @p ticket has been played.
+    bool done(Ticket ticket) const;
+    /// Wait at most @p timeout; true when done(ticket).
+    bool waitFor(Ticket ticket, std::chrono::milliseconds timeout) const;
+    /// Whether nothing is playing or queued.
+    bool quiet() const;
+
+    /// PLAY "STOP", Stop in the IDE, a new run: silence everything, drop the
+    /// queue, and reset tempo and note length.
     void stop();
-    // Volume 0-100
-    void setVolume(int v) { volume_.store(std::clamp(v, 0, 100)); }
-    int volume() const { return volume_.load(); }
+
+    /// Mix the next @p frames frames into @p left and @p right, which must be
+    /// zeroed. Called by the audio output; tests with "manual" call it directly.
+    void render(int frames, float* left, float* right);
+
+    int sampleRate() const;
+    /// Whether tunes use the SoundFont; without one they are played as tones.
+    bool hasSoundFont() const;
+    /// The audio driver in use, or "none"/"manual".
+    std::string output() const;
 
 private:
-    struct QueuedPlay {
-        PlaySpec spec;
-        std::shared_ptr<std::promise<void>> completion;
-    };
-
-    enum class ServiceCommandType {
-        Play,
-        StopAll,
-    };
-
-    struct ServiceCommand {
-        ServiceCommandType type = ServiceCommandType::Play;
-        QueuedPlay play;
-        std::shared_ptr<std::promise<void>> completion;
-    };
-
-    void ensureServiceThread();
-    void serviceLoop();
-
-    // Backend-specific implementations (Qt / fallback)
-    void initImpl();
-    void stopActiveImpl();
-    void stopImpl();
-    std::shared_ptr<std::shared_future<void>> playImpl(const PlaySpec& spec);
-
-    std::mutex service_mutex_;
-    std::condition_variable service_cv_;
-    std::deque<ServiceCommand> service_queue_;
-    std::thread service_thread_;
-    bool service_running_ = false;
-    bool service_stopping_ = false;
-
-    std::atomic<int> volume_{50};
-
-    // Work on other threads that uses this engine; stop() waits for it.
-    std::shared_ptr<PlaybackTracker> tracker_;
-
-#ifdef USE_FLUIDSYNTH
-    // Opaque per-engine FluidSynth backend handle.
-    void* synth_player_ = nullptr;
-#endif
-
-    // Playback bookkeeping for graceful shutdown
-#ifdef USE_QTMULTIMEDIA
-    std::mutex play_mutex_;
-    struct PlaybackEntry {
-        void* device = nullptr; // opaque QIODevice*
-        std::shared_ptr<std::promise<void>> completion;
-    };
-    // store opaque pointers to QAudioSink to avoid requiring the Qt headers
-    // persistent audio output owned by the Engine (opaque QAudioSink*)
-    void* persistent_audio_ = nullptr;
-    // track active playbacks by stable id so stop/callback paths cannot race
-    std::unordered_map<std::uint64_t, PlaybackEntry> active_playbacks_;
-    std::atomic<std::uint64_t> next_playback_id_{1};
-    // Qt-specific helper to start a tone on the Qt event loop
-    // The optional `completion` promise will be fulfilled when playback finishes.
-    void startToneOnQtThread(int freq, int sampleCount, int sampleRate, double ampScale, double dur_ms,
-                              std::shared_ptr<std::promise<void>> completion = nullptr);
-#else
-    // no-op when Qt multimedia is not available
-#endif
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 } // namespace comal::sound

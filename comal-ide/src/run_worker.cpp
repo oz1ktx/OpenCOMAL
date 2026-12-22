@@ -1,4 +1,6 @@
 #include "run_worker.h"
+
+#include "comal_sound.h"
 #include "qt_io.h"
 #include "language_backend.h"
 #include "comal_interpreter.h"
@@ -252,6 +254,8 @@ void RunWorker::requestStop()
     getInterp()->resume();
     getInterp()->interrupt().request();
     io()->cancelInput();   // ends INPUT
+    if (auto* player = comal::sound::Player::existing())
+        player->stop();    // also PLAY ... NOWAIT
 }
 
 void RunWorker::provideZ80Keys(const QByteArray &keys)

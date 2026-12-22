@@ -20,7 +20,7 @@ bash tests/run_tests.sh                               # COMAL program tests only
 ```
 
 - C++20, GCC 15, CMake ≥ 3.16. Fedora host (packages are `-devel`).
-- Dependencies: Qt6 (base, svg, multimedia), QScintilla-qt6, qtermwidget6, fluidsynth,
+- Dependencies: Qt6 (base, svg), QScintilla-qt6, qtermwidget6, fluidsynth,
   ncurses, readline.
 - Bison/Flex output (`parser.tab.cc`, `lex.yy.cc`) is generated into `build/libcomal-parser/`.
 - `legacy/` is the original C implementation (`pdc*` files), for reference only. It has its own Makefile.
@@ -34,7 +34,7 @@ bash tests/run_tests.sh                               # COMAL program tests only
 | `libcomal-runtime/` | COMAL interpreter: `executor.cpp` (statement dispatch), `evaluator.cpp`, `builtins.cpp`, `value.cpp`, `scope.cpp`. Has no Z80/CP/M code. |
 | `libcomal-cpm/` | Z80 + CP/M backend: `.COM` loader, Z80 run loop on `redcode/Z80`, BDOS shim, `sjasmplus` assembler adapter, debug snapshots. |
 | `libcomal-graphics/` | 13 DRAW commands, scene model. |
-| `libcomal-sound/` | TONE, PLAY (ABC notation subset), fluidsynth. Thread rules are in its README (`PlaybackTracker`). Run its tests with `COMAL_FLUID_AUDIO_DRIVER=file` to stay silent. |
+| `libcomal-sound/` | TONE and PLAY: one `Player` per process, FluidSynth for tunes (ABC notation subset) and its audio output, TONE samples mixed in by `Player::render()`. See its README. `COMAL_FLUID_AUDIO_DRIVER=none` plays silently in real time (tests). |
 | `comal-lsp/` | LSP server for COMAL. |
 | `comal-ide/` | Qt6 IDE: `main_window.cpp`, `code_editor_panel.cpp`, `run_worker.cpp`, `language_backend.cpp`/`language_profile.h` (picks the COMAL or Z80 backend), `debug_adapter.cpp`, `assembly_output_panel.cpp`, `direct_command_panel.cpp` (console, uses qtermwidget). |
 | `third_party/` | Git submodules: `Z80`, `Zeta`, `sjasmplus`. Do not edit them. |

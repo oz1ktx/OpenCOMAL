@@ -12,7 +12,7 @@
 | Parser (`libcomal-parser`) | Stable | Modern AST available via modern API; legacy compatibility layer still present |
 | Runtime (`libcomal-runtime`) | Stable | Modern AST execution path in active use; SPAWN v1 implemented; profiling-driven lookup/eval optimizations applied |
 | Graphics (`libcomal-graphics`) | Stable | DRAW command set includes `text` and style controls |
-| Sound (`libcomal-sound`) | Partial but usable | `TONE` works; `PLAY` has basic support, full MML remains TODO |
+| Sound (`libcomal-sound`) | Usable | `TONE` (sine) and `PLAY` (ABC notation subset); see `docs/PLAY_COMMAND.md` |
 | LSP (`comal-lsp`) | Stable | Diagnostics, completion, definition, hover; parser-backed diagnostics classification is now in place |
 | IDE (`comal-ide`) | In progress | Core workflow works; editor now shows live LSP diagnostics in saved and unsaved tabs |
 | Z80 / CP-M-style assembly path | Partial but usable | `libcomal-cpm` now owns `.COM` loading/execution and BDOS console/file subset behavior; `sjasmplus` assembles `.asm` to `.COM`; the IDE has assembly-specific output/help/formatting behavior; source-level step/breakpoint mapping is active; and CP/M file I/O can be mapped to a user-selected host folder |
@@ -220,13 +220,15 @@ perf report --stdio --dsos comal-run
 
 ## Next Up (December 2026)
 
-1. **`TONE` crashes `comal-run`.** The Qt tone player uses Qt Multimedia without a `QCoreApplication` (the CLI has none), and Qt's
-   PipeWire backend crashes in `QMediaDevices::defaultAudioOutput()`. Older than the sound fixes below. Options: give `comal-run` a
-   `QCoreApplication`, or play `TONE` through FluidSynth. Not decided yet.
-2. **`PLAY ... NOWAIT` at the end of a `comal-run` program.** `comal-run` leaves with `std::_Exit` when the program ends, which cuts off
-   melodies still queued (`tests/programs-nonum/abc_data_play.lst`). In the IDE they play on. Not decided whether `comal-run` should wait.
-3. **`KEY$` and `INKEY$`** (tokens `_KEY`, `_INKEY`) are stubs that return an empty string (`builtins.cpp`). Reading the keyboard in the
+1. **`TONE` with samples or user-defined arrays.** `TONE` has its own sound path for this (`Player::render()` mixes
+   generated samples with FluidSynth's output). Syntax not decided yet; ideas are in `docs/PLAY_COMMAND.md`.
+2. **`KEY$` and `INKEY$`** (tokens `_KEY`, `_INKEY`) are stubs that return an empty string (`builtins.cpp`). Reading the keyboard in the
    console terminal needs a new `IOInterface` call. Not decided yet.
+
+Done: the sound library was rewritten to be simple (December 2026). One `Player` per process plays `TONE` and `PLAY` in order,
+mixed into one FluidSynth audio output, with no other threads. Qt Multimedia is no longer used, which fixed the `TONE` crash
+in `comal-run`. The syntax is `PLAY tune$ [, NOWAIT]`, `TONE f, ms [, NOWAIT]` and `PLAY "STOP"`; `ASYNC`, `VOL` and `DUR`
+are gone. `comal-run` plays queued sound to the end before it exits.
 
 Done: the FluidSynth crash. Playback threads used the synth after the engine had deleted it (each IDE run deletes the old
 interpreter's engine). Work on other threads is now tracked (`libcomal-sound/src/playback_tracker.h`) and waited for, and melodies are

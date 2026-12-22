@@ -2077,191 +2077,90 @@ static void execDraw(Interpreter& interp, ComalLine* line) {
 
 // ── TONE / PLAY (sound) ───────────────────────────────────────────────
 
-// Wait until a TONE or PLAY has finished. Stop (Escape) silences it and
-// ends the wait, instead of waiting for the end of the melody.
-static void waitForSound(Interpreter& interp, const std::shared_ptr<std::shared_future<void>>& done) {
-    if (!done)
-        return;
-    try {
-        while (done->wait_for(std::chrono::milliseconds(20)) != std::future_status::ready)
-            interp.checkInterrupt();
-    } catch (const EscapeSignal&) {
-        interp.soundEngine().stopActive();
-        throw;
-    } catch (...) {
-        // ignore wait errors
-    }
-}
+// ── TONE and PLAY ───────────────────────────────────────────────────────
 
-static void execTone(Interpreter& interp, ComalLine* line) {
+// The arguments of TONE or PLAY, evaluated, and whether the last one was the
+// word NOWAIT.
+struct SoundArgs {
+    std::vector<Value> values;
+    bool nowait = false;
+};
+
+static SoundArgs soundArgs(Interpreter& interp, ComalLine* line) {
+    SoundArgs out;
     auto* elist = std::get_if<ExpList*>(&line->contents());
-    if (!elist || !*elist)
-        throw ComalError(ErrorCode::Parm, "TONE requires two integer arguments: frequency, duration");
-
-    // Expect exactly two numeric arguments: frequency (Hz), duration (ms)
-    std::vector<double> args;
-    bool async = false;
-    for (auto* node = *elist; node; node = node->next()) {
+    for (auto* node = elist ? *elist : nullptr; node; node = node->next()) {
         const comal::Expression* e = node->exp();
         if (!e) continue;
-        
-        // Unwrap ExpIsNum/ExpIsString wrappers so modifiers (Id/String) are visible
-        const comal::Expression* inner = e;
-        while (inner && (inner->opType() == comal::OpType::ExpIsNum || inner->opType() == comal::OpType::ExpIsString))
-            inner = inner->asExp();
-
-        // First handle bare identifier/string modifiers like ASYNC/NOWAIT
-        if (inner->opType() == comal::OpType::Id) {
-            const auto &eid = std::get<comal::ExpId>(inner->data());
-            const char* idn = eid.id ? eid.id->name : "";
-            std::string iname(idn);
-            for (auto &c : iname) c = std::toupper(static_cast<unsigned char>(c));
-            if (iname == "ASYNC" || iname == "NOWAIT") {
-                async = true;
-                continue;
+        if (!node->next()) {
+            // The parser wraps arguments in ExpIsNum/ExpIsString.
+            const comal::Expression* inner = e;
+            while (inner && (inner->opType() == OpType::ExpIsNum || inner->opType() == OpType::ExpIsString))
+                inner = inner->asExp();
+            if (inner && inner->opType() == OpType::Id) {
+                const auto& eid = std::get<comal::ExpId>(inner->data());
+                std::string name = eid.id ? eid.id->name : "";
+                for (auto& c : name) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                if (name == "NOWAIT") {
+                    out.nowait = true;
+                    continue;
+                }
             }
-            // Not a known modifier — fall through to evaluate (may be a variable containing a number)
         }
-        if (inner->opType() == comal::OpType::String) {
-            auto *s = inner->asString();
-            std::string ss(s->s, s->len);
-            std::string up = ss;
-            for (auto &c : up) c = std::toupper(static_cast<unsigned char>(c));
-            if (up == "ASYNC" || up == "NOWAIT") {
-                async = true;
-                continue;
-            }
-            // Otherwise treat as an expression (may evaluate to a number)
-        }
-
-        // Evaluate expression for numeric arguments (evaluate original expression to honor wrappers)
-        Value v = evaluate(interp, e);
-        if (v.isNumeric()) {
-            args.push_back(v.toDouble());
-            continue;
-        }
-        throw ComalError(ErrorCode::Parm, "TONE arguments must be numeric or ASYNC/NOWAIT");
+        out.values.push_back(evaluate(interp, e));
     }
-
-    if (args.size() < 2)
-        throw ComalError(ErrorCode::Parm, "TONE requires two arguments: frequency (Hz), duration (ms)");
-
-    comal::sound::PlaySpec spec;
-    spec.name = "tone";
-    spec.params.push_back(args[0]);
-    spec.params.push_back(args[1]);
-    spec.duration = args[1];
-    spec.async = async;
-
-    auto fut = interp.soundEngine().play(spec);
-    // Blocking behaviour by default: wait on engine completion unless async requested
-    if (!spec.async)
-        waitForSound(interp, fut);
-
+    return out;
 }
 
+// Wait until a TONE or PLAY has been played. Stop (Escape) silences it and
+// ends the wait, instead of waiting for the end of the tune.
+static void waitForSound(Interpreter& interp, comal::sound::Player::Ticket ticket) {
+    auto& player = comal::sound::Player::instance();
+    try {
+        while (!player.waitFor(ticket, std::chrono::milliseconds(20)))
+            interp.checkInterrupt();
+    } catch (const EscapeSignal&) {
+        player.stop();
+        throw;
+    }
+}
+
+// TONE frequency, milliseconds [, NOWAIT]
+static void execTone(Interpreter& interp, ComalLine* line) {
+    const SoundArgs args = soundArgs(interp, line);
+    if (args.values.size() != 2 || !args.values[0].isNumeric() || !args.values[1].isNumeric())
+        throw ComalError(ErrorCode::Parm, "TONE needs a frequency (Hz) and a duration (ms): TONE 440, 500 [, NOWAIT]");
+    const double frequency = args.values[0].toDouble();
+    const double duration = args.values[1].toDouble();
+    if (frequency <= 0.0 || duration < 0.0)
+        throw ComalError(ErrorCode::Parm, "TONE needs a frequency above 0 and a duration of 0 or more");
+
+    const auto ticket = comal::sound::Player::instance().playTone(frequency, duration);
+    if (!args.nowait)
+        waitForSound(interp, ticket);
+}
+
+// PLAY tune$ [, NOWAIT]    (tune$ in ABC notation)
+// PLAY "STOP"
 static void execPlay(Interpreter& interp, ComalLine* line) {
-    auto* elist = std::get_if<ExpList*>(&line->contents());
-    if (!elist || !*elist)
-        throw ComalError(ErrorCode::Parm, "PLAY requires a string argument");
-    // PLAY supports a string argument followed by optional parameters.
-    // First element must be a string describing the source/command.
-    auto* node = *elist;
-    Value firstVal = evaluate(interp, node->exp());
-    if (!firstVal.isString())
-        throw ComalError(ErrorCode::Parm, "PLAY requires a string argument as the first parameter");
+    const SoundArgs args = soundArgs(interp, line);
+    if (args.values.size() != 1 || !args.values[0].isString())
+        throw ComalError(ErrorCode::Parm, "PLAY needs one tune in ABC notation: PLAY \"CDEFGABc\" [, NOWAIT]");
+    const std::string tune = args.values[0].asString();
 
-    comal::sound::PlaySpec spec;
-    spec.name = firstVal.asString();
-    spec.duration = 0;
-    spec.async = false;
-
-    {
-        std::string upName = spec.name;
-        for (auto &c : upName) c = std::toupper(static_cast<unsigned char>(c));
-        if (upName == "STOP") {
-            interp.soundEngine().stopActive();
-            return;
-        }
+    std::string word = tune;
+    word.erase(0, word.find_first_not_of(" \t"));
+    word.erase(word.find_last_not_of(" \t") + 1);
+    for (auto& c : word) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (word == "STOP") {
+        if (auto* player = comal::sound::Player::existing())
+            player->stop();
+        return;
     }
 
-    // parse remaining parameters (if any)
-    for (auto *n = node->next(); n; n = n->next()) {
-        const comal::Expression* full = n->exp();
-        if (!full) continue;
-        // The parser wraps arguments in ExpIsNum/ExpIsString; look inside,
-        // as TONE does, or no option is ever recognised.
-        const comal::Expression* e = full;
-        while (e && (e->opType() == comal::OpType::ExpIsNum || e->opType() == comal::OpType::ExpIsString))
-            e = e->asExp();
-        if (!e) continue;
-        // If it's a string, allow key=value forms (e.g. "VOL=80", "SF2=/path")
-        if (e->opType() == comal::OpType::String) {
-            auto *s = e->asString();
-            std::string ss(s->s, s->len);
-            std::string up = ss;
-            for (auto &c : up) c = std::toupper(static_cast<unsigned char>(c));
-            if (up.rfind("VOL=", 0) == 0) {
-                try {
-                    int vnum = std::stoi(ss.substr(4));
-                    // set engine volume immediately
-                    interp.soundEngine().setVolume(vnum);
-                } catch (...) {
-                    throw ComalError(ErrorCode::Parm, "PLAY VOL requires an integer value");
-                }
-            } else if (up.rfind("DUR=", 0) == 0) {
-                try {
-                    spec.duration = std::stod(ss.substr(4));
-                } catch (...) {
-                    throw ComalError(ErrorCode::Parm, "PLAY DUR requires a numeric value (ms)");
-                }
-            } else if (up == "ASYNC" || up == "NOWAIT") {
-                spec.async = true;
-            }
-            continue;
-        }
-
-        // If it's an identifier (Id/Sid), inspect the id name without evaluating
-        if (e->opType() == comal::OpType::Id) {
-            const auto &eid = std::get<comal::ExpId>(e->data());
-            const char* idn = eid.id ? eid.id->name : "";
-            std::string iname(idn);
-            for (auto &c : iname) c = std::toupper(static_cast<unsigned char>(c));
-            if (iname == "ASYNC" || iname == "NOWAIT") {
-                spec.async = true;
-                continue;
-            }
-            if (iname == "VOL") {
-                // expect next node to be numeric
-                if (!n->next()) throw ComalError(ErrorCode::Parm, "PLAY VOL requires a numeric value");
-                Value vv = evaluate(interp, n->next()->exp());
-                if (!vv.isNumeric()) throw ComalError(ErrorCode::Parm, "PLAY VOL requires a numeric value");
-                interp.soundEngine().setVolume(static_cast<int>(vv.toDouble()));
-                n = n->next(); // skip value
-                continue;
-            }
-            if (iname == "DUR") {
-                if (!n->next()) throw ComalError(ErrorCode::Parm, "PLAY DUR requires a numeric value (ms)");
-                Value dv = evaluate(interp, n->next()->exp());
-                if (!dv.isNumeric()) throw ComalError(ErrorCode::Parm, "PLAY DUR requires a numeric value (ms)");
-                spec.duration = dv.toDouble();
-                n = n->next();
-                continue;
-            }
-        }
-
-        // If it's numeric, append to params (e.g., PLAY "tone", freq, dur)
-        Value vv = evaluate(interp, full);
-        if (vv.isNumeric()) {
-            spec.params.push_back(vv.toDouble());
-            continue;
-        }
-        // Unknown parameter form — ignore or raise error; choose to ignore silently
-    }
-
-    auto pfut = interp.soundEngine().play(spec);
-    if (!spec.async)
-        waitForSound(interp, pfut);
+    const auto ticket = comal::sound::Player::instance().playTune(tune);
+    if (!args.nowait)
+        waitForSound(interp, ticket);
 }
 
 // ── FUNC call from expression ───────────────────────────────────────────

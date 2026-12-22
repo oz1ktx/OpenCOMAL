@@ -34,7 +34,6 @@
 #include "comal_scene_model.h"
 #include "comal_graphics_commands.h"
 
-namespace comal::sound { class Engine; }
 
 namespace comal::runtime {
 
@@ -290,8 +289,6 @@ public:
     /// Returns true if a running worker with that handle was found.
     bool requestStopSpawnWorker(int64_t handle);
 
-    /// Get this interpreter's sound engine, creating it on first use.
-    comal::sound::Engine& soundEngine();
 
 private:
     /// Interrupt controller instance.
@@ -340,8 +337,6 @@ private:
     std::vector<SpawnWorker> spawnedWorkers_;
     int64_t nextSpawnHandle_{1};
 
-    /// Interpreter-owned sound engine (lazy initialized).
-    std::unique_ptr<comal::sound::Engine> soundEngine_;
 
     /// Build the global procedure table from the program.
     void buildProcTable();

@@ -2,6 +2,9 @@
 /// CLI tool: load and execute a COMAL .lst program.
 /// Usage: comal-run <filename.lst>
 
+#include "comal_sound.h"
+#include <chrono>
+#include <thread>
 #include "comal_interpreter.h"
 #include <iostream>
 #include <string>
@@ -35,14 +38,17 @@ int main(int argc, char* argv[]) {
     sigaction(SIGINT, &sa, nullptr);
 
     int exit_code = 0;
+    bool ended = false;   // the program ended by itself, without Ctrl+C or an error
     try {
         interp.loadFile(filename);
         interp.run();
+        ended = true;
     } catch (const comal::runtime::EscapeSignal&) {
         std::cerr << "Escape\n";
         exit_code = 0;
     } catch (const comal::runtime::StopSignal&) {
         exit_code = 0;
+        ended = true;
     } catch (const comal::runtime::ComalError& e) {
         std::cerr << "Runtime error";
         if (e.line() > 0)
@@ -52,6 +58,15 @@ int main(int argc, char* argv[]) {
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << "\n";
         exit_code = 1;
+    }
+
+    // When the program ends by itself, let queued sound (PLAY ... NOWAIT)
+    // finish; Ctrl+C while waiting stops it.
+    if (auto* player = comal::sound::Player::existing(); player && ended) {
+        while (!player->quiet() && !interp.interrupt().pending())
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        if (player->quiet())
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));   // the last note rings out
     }
 
     // Use std::_Exit() to bypass destructors and avoid crashes during Qt/audio cleanup.

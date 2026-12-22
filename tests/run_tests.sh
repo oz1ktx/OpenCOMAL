@@ -38,10 +38,10 @@ SKIP="rnd()1.lst rnd()2.lst signif1.lst gentest.lst lst2sq.lst sq2lst.lst"
 # the modern parser/runtime.
 SKIP="$SKIP run1.lst selin1.lst selout1.lst trace1.lst"
 
-# Audio/sound programs that require a real audio backend or run longer than the
-# 5-second test timeout. Skip unconditionally; run manually when audio is set up.
-SKIP="$SKIP tone_block.lst tone_play_test.lst encounters.lst abc_data_play.lst"
-SKIP="$SKIP pinkpanther_play.lst"
+# Sound programs that run longer than the 5-second test timeout; run them by hand.
+# The others play silently (COMAL_FLUID_AUDIO_DRIVER=none), in real time.
+export COMAL_FLUID_AUDIO_DRIVER="${COMAL_FLUID_AUDIO_DRIVER:-none}"
+SKIP="$SKIP encounters.lst abc_data_play.lst pinkpanther_play.lst"
 
 run_dir() {
   local dir="$1"

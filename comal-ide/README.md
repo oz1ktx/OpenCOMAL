@@ -34,7 +34,7 @@ Qt6 graphical IDE for writing, running, and debugging COMAL programs.
 
 ## Dependencies
 
-- Qt 6 (Base, SVG, Multimedia)
+- Qt 6 (Base, SVG)
 - QScintilla2 for Qt6 (`libqscintilla2-qt6-dev`)
 - `libcomal-parser`, `libcomal-runtime`, `libcomal-cpm`, `libcomal-graphics`, `libcomal-sound` (internal)
 

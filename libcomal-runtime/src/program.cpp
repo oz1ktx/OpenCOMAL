@@ -30,13 +30,6 @@ Interpreter::~Interpreter() {
     stopSpawnedWorkers(true);
 }
 
-comal::sound::Engine& Interpreter::soundEngine() {
-    if (!soundEngine_) {
-        soundEngine_ = std::make_unique<comal::sound::Engine>();
-        soundEngine_->init();
-    }
-    return *soundEngine_;
-}
 
 int64_t Interpreter::registerSpawnWorker(std::shared_ptr<Interpreter> worker,
                                          std::thread&& thread,
@@ -717,6 +710,10 @@ void Interpreter::run() {
         throw ComalError(ErrorCode::Run, "No program loaded");
 
     resetRunState();
+
+    // A new run starts in silence, with the default tune settings.
+    if (auto* player = comal::sound::Player::existing())
+        player->stop();
 
     try {
         execSeq(*this, progroot);

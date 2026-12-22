@@ -1,0 +1,11 @@
+// PLAY and TONE: NOWAIT returns at once, PLAY "STOP" silences everything.
+PLAY "L:1/16 Q:1/4=240 CDEF"
+PRINT "played"
+PLAY "L:1 CDEFGABc", NOWAIT
+TONE 440, 5000, NOWAIT
+PRINT "queued"
+PLAY "STOP"
+PRINT "stopped"
+tune$ := "L:1/16 G A"
+play tune$, nowait
+PRINT "done"

@@ -1,41 +1,41 @@
 # libcomal-sound
 
-C++20 sound library implementing the COMAL `TONE` and `PLAY` statements via FluidSynth.
+The COMAL statements `TONE` and `PLAY`. What they do for users is in `docs/PLAY_COMMAND.md`.
 
-## Responsibilities
+## Design
 
-- Execute `TONE freq, duration` — plays a pure tone at a given frequency and duration
-- Execute `PLAY mml$` — plays a sequence of notes described in Music Macro Language (MML)
-- Provide an abstract `ComalAbc` interface so the runtime can call sound without depending on FluidSynth directly
+```
+interpreter (executor.cpp)          Player (one per process)               audio thread
+  PLAY tune$  -- playTune() ----->  ABC parser -> events ---+
+  TONE f, ms  -- playTone() ----->  tone event -------------+-> queue -> render() -> FluidSynth driver
+  wait        -- waitFor(ticket)    done when its last event has been rendered        (PipeWire / ALSA)
+  STOP        -- stop()
+```
 
-## Status
+- `comal_sound.h`: `comal::sound::Player`. `Player::instance()` creates the process-wide player on first use
+  (this loads the SoundFont); `Player::existing()` returns it only if it exists, for Stop and new runs.
+- `src/player.cpp`: everything else. Events (note, tone or rest) wait in one queue and are played in order.
+  `render()` mixes the next frames: it starts and ends notes on the FluidSynth synth, lets FluidSynth render,
+  and adds the samples of a `TONE`. FluidSynth's audio driver calls it (`new_fluid_audio_driver2`), so timing
+  is exact to the sample and there is no playback thread of our own.
+- Each `playTune()`/`playTone()` returns a ticket; `done(ticket)` once its last event has been rendered.
+- Without an audio output (`COMAL_FLUID_AUDIO_DRIVER=none`, or no driver works) a clock thread calls `render()`
+  in real time, so waiting still works. With `manual`, nothing calls it: tests do, and check the samples.
+- `comal_abc.h`, `src/abc_parser.cpp`: the ABC subset, turned into notes with durations. Tempo and note
+  length live in an `ABCState` that the player keeps between tunes.
 
-| Feature | Status |
-|---------|--------|
-| `TONE` | ✅ Working |
-| `PLAY` (basic notes) | ✅ Working |
-| `PLAY` (full MML) | ⏳ Partial — octave, length, tempo supported; advanced articulation TODO |
+Rules: `render()` runs on the audio thread and holds the player's mutex while mixing, so keep work under the
+mutex short. Do not start detached threads that use the player.
 
-## Architecture
+## Tests
 
-- `comal_sound.h` — public API (`tone()`, `play()`)
-- `comal_abc.h` — abstract backend interface for dependency injection
-- FluidSynth is used as the MIDI synthesis engine; the library links against `libfluidsynth`
-- Threads: the `Engine` runs a service thread for its commands. Each FluidSynth player plays its melodies in order on one thread
-  of its own. Other work that uses the engine from another thread (the Qt tone cleanup, callbacks queued on the Qt event loop)
-  takes a ticket from `PlaybackTracker` (`src/playback_tracker.h`), and `Engine::stop()` waits for those tickets before it deletes
-  anything. Waits use `PlaybackTracker::pause()`, so `PLAY "STOP"` and shutdown do not wait for a melody to end.
-  Do not add detached threads that capture `this` without a ticket: that was the cause of the old crashes.
+- `tests/test_player.cpp` (CTest `sound_player`): timing, order, `STOP`, tone frequency and amplitude, deletion.
+- `tests/test_abc_parser.cpp` (CTest `abc_parser`).
+- COMAL programs: `tests/programs/tone_*.lst`, `tests/programs-nonum/play_nowait_stop.lst`, run by
+  `tests/run_tests.sh` with `COMAL_FLUID_AUDIO_DRIVER=none`. Longer tunes (`pinkpanther_play.lst`,
+  `abc_data_play.lst`, `encounters.lst`) are skipped there; play them by hand.
 
 ## Building
 
-Requires `libfluidsynth-dev` (Debian/Ubuntu) or `fluidsynth-devel` (Fedora).
-
-```bash
-cd build && cmake .. && make comal-sound -j$(nproc)
-```
-
-## See Also
-
-- [`libcomal-runtime`](../libcomal-runtime/README.md) — calls this library for `TONE`/`PLAY` statements
-- [`docs/PROJECT_STATUS.md`](../docs/PROJECT_STATUS.md) — overall project status
+Requires FluidSynth (`fluidsynth-devel` on Fedora, `libfluidsynth-dev` on Debian/Ubuntu) and, for tunes,
+a SoundFont such as `fluid-soundfont-gm`.
