@@ -7,6 +7,7 @@ src/*.o
 *.so
 *.dll
 build/
+build-*/
 
 # Generated parser/lexer
 src/lex.yy.c
