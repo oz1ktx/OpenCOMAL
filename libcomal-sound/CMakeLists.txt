@@ -61,6 +61,9 @@ set_tests_properties(sound_commands PROPERTIES
 add_executable(test_sound_engine tests/test_engine.cpp)
 target_link_libraries(test_sound_engine PRIVATE comal-sound)
 add_test(NAME sound_engine COMMAND test_sound_engine)
+set_tests_properties(sound_engine PROPERTIES
+    ENVIRONMENT "COMAL_FLUID_AUDIO_DRIVER=file"
+)
 
 add_executable(test_abc_parser tests/test_abc_parser.cpp)
 target_link_libraries(test_abc_parser PRIVATE comal-sound)

@@ -1,11 +1,12 @@
 #include "comal_sound.h"
+#include "playback_tracker.h"
 
 #include <iostream>
 #include <future>
 
 namespace comal::sound {
 
-Engine::Engine() = default;
+Engine::Engine() : tracker_(std::make_shared<PlaybackTracker>()) {}
 Engine::~Engine() {
     try { stop(); } catch (...) {}
 }
@@ -57,6 +58,7 @@ void Engine::serviceLoop() {
         }
 
         if (cmd.type == ServiceCommandType::StopAll) {
+            tracker_->cancel();
             try { stopActiveImpl(); } catch (...) {}
             if (cmd.completion) {
                 try { cmd.completion->set_value(); } catch (...) {}
@@ -118,6 +120,7 @@ void Engine::stop() {
     {
         std::lock_guard<std::mutex> lk(service_mutex_);
         if (!service_running_ && service_thread_.joinable() == false) {
+            tracker_->close();
             stopImpl();
             return;
         }
@@ -145,6 +148,8 @@ void Engine::stop() {
         }
     }
 
+    // Playback still running on other threads uses this engine.
+    tracker_->close();
     stopImpl();
 }
 

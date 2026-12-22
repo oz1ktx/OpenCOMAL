@@ -1,11 +1,14 @@
 #include "../include/comal_sound.h"
 #include "../include/comal_abc.h"
+#include "playback_tracker.h"
 
 #ifdef USE_FLUIDSYNTH
 #include <fluidsynth.h>
 #endif
 
 #include <thread>
+#include <deque>
+#include <condition_variable>
 #include <chrono>
 #include <memory>
 #include <future>
@@ -177,9 +180,21 @@ public:
         if (!soundfontLoaded_) {
             std::cerr << "[sound] No SoundFont loaded; PLAY will be silent in this session\n";
         }
+
+        worker_ = std::thread(&FluidSynthPlayer::playQueue, this);
     }
 
     ~FluidSynthPlayer() {
+        // The playback thread uses the synth: end it first. Melodies still
+        // queued are skipped.
+        tracker_.close();
+        {
+            std::lock_guard<std::mutex> lk(queue_mutex_);
+            closing_ = true;
+        }
+        queue_cv_.notify_all();
+        if (worker_.joinable()) worker_.join();
+
         if (driver) delete_fluid_audio_driver(driver);
         if (synth) delete_fluid_synth(synth);
         if (settings) delete_fluid_settings(settings);
@@ -196,44 +211,21 @@ public:
 
         // Parse using persistent state so tempo/length directives (L:, Q:)
         // carry over between successive PLAY calls.
-        std::vector<comal::sound::abc::ToneEvent> events;
+        Melody melody;
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
-            events = comal::sound::abc::parseABCToTones(abc, abcState_);
+            melody.events = comal::sound::abc::parseABCToTones(abc, abcState_);
         }
-        // Play asynchronously on a detached thread
-        std::thread([this, events = std::move(events), prom]() mutable {
-            try {
-                // Prevent concurrent PLAY streams from flooding FluidSynth.
-                std::lock_guard<std::mutex> playLock(playback_mutex_);
+        melody.done = prom;
+        melody.generation = tracker_.generation();
 
-                // Prime the synthesizer and ALSA driver with extended silence to avoid
-                // click artifacts. The ALSA driver needs time to initialize buffers properly.
-                fluid_synth_noteon(synth, 0, 60, 0);   // Silent note to initialize pipeline
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                fluid_synth_noteoff(synth, 0, 60);
-                std::this_thread::sleep_for(std::chrono::milliseconds(200));  // Extended silence
-
-                for (const auto &ev : events) {
-                    const int sleepMs = std::max(1, static_cast<int>(std::lround(ev.durationMs)));
-                    if (ev.midiNote >= 0) {
-                        const int on = fluid_synth_noteon(synth, 0, ev.midiNote, 100);
-                        if (on != FLUID_OK) {
-                            fluid_synth_all_notes_off(synth, 0);
-                            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                            continue;
-                        }
-                        std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
-                        fluid_synth_noteoff(synth, 0, ev.midiNote);
-                    } else {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
-                    }
-                }
-            } catch (...) {
-            }
-            try { prom->set_value(); } catch(...) {}
-        }).detach();
-
+        // One thread plays the melodies in the order of the PLAY statements,
+        // so PLAY ... NOWAIT lines queue up rather than compete.
+        {
+            std::lock_guard<std::mutex> lk(queue_mutex_);
+            queue_.push_back(std::move(melody));
+        }
+        queue_cv_.notify_all();
         return fut;
     }
 
@@ -243,6 +235,7 @@ public:
     }
 
     void stopPlayback() {
+        tracker_.cancel();   // end the melodies played and queued, not only the current notes
         if (synth) {
             // Hard-interrupt all active notes on all channels (0-15)
             for (int ch = 0; ch < 16; ++ch) {
@@ -256,6 +249,55 @@ public:
     }
 
 private:
+    struct Melody {
+        std::vector<comal::sound::abc::ToneEvent> events;
+        std::shared_ptr<std::promise<void>> done;
+        std::uint64_t generation = 0;   // PLAY "STOP" makes it stale
+    };
+
+    void playQueue() {
+        for (;;) {
+            Melody melody;
+            {
+                std::unique_lock<std::mutex> lk(queue_mutex_);
+                queue_cv_.wait(lk, [this] { return closing_ || !queue_.empty(); });
+                if (queue_.empty()) return;   // closing
+                melody = std::move(queue_.front());
+                queue_.pop_front();
+            }
+            try { play(melody.events, melody.generation); } catch (...) {}
+            try { melody.done->set_value(); } catch (...) {}
+        }
+    }
+
+    void play(const std::vector<comal::sound::abc::ToneEvent>& events, std::uint64_t generation) {
+        using std::chrono::milliseconds;
+        if (tracker_.stopped(generation)) return;
+
+        // Prime the synthesizer and ALSA driver with extended silence to avoid
+        // click artifacts. The ALSA driver needs time to initialize buffers properly.
+        fluid_synth_noteon(synth, 0, 60, 0);   // Silent note to initialize pipeline
+        bool playing = tracker_.pause(milliseconds(10), generation);
+        fluid_synth_noteoff(synth, 0, 60);
+        playing = playing && tracker_.pause(milliseconds(200), generation);  // Extended silence
+
+        for (auto ev = events.begin(); playing && ev != events.end(); ++ev) {
+            const int sleepMs = std::max(1, static_cast<int>(std::lround(ev->durationMs)));
+            if (ev->midiNote >= 0) {
+                const int on = fluid_synth_noteon(synth, 0, ev->midiNote, 100);
+                if (on != FLUID_OK) {
+                    fluid_synth_all_notes_off(synth, 0);
+                    playing = tracker_.pause(milliseconds(1), generation);
+                    continue;
+                }
+                playing = tracker_.pause(milliseconds(sleepMs), generation);
+                fluid_synth_noteoff(synth, 0, ev->midiNote);
+            } else {
+                playing = tracker_.pause(milliseconds(sleepMs), generation);
+            }
+        }
+    }
+
     fluid_settings_t* settings{nullptr};
     fluid_synth_t* synth{nullptr};
     fluid_audio_driver_t* driver{nullptr};
@@ -264,7 +306,12 @@ private:
     std::string selectedDriver_;
     std::vector<std::string> attemptedDrivers_;
     std::mutex state_mutex_;
-    std::mutex playback_mutex_;
+    PlaybackTracker tracker_;   // pause() and PLAY "STOP"
+    std::mutex queue_mutex_;
+    std::condition_variable queue_cv_;
+    std::deque<Melody> queue_;
+    bool closing_{false};
+    std::thread worker_;   // runs playQueue(); joined in the destructor
     comal::sound::abc::ABCState abcState_;
 };
 

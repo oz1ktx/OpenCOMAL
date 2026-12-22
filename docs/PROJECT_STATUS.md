@@ -220,12 +220,18 @@ perf report --stdio --dsos comal-run
 
 ## Next Up (December 2026)
 
-1. **Fluidsynth instability.** `test_sound_engine` and `test_sound_commands` crash in about half of their runs (SIGSEGV or SIGABRT).
-   - The backtrace shows heap corruption found in `delete_fluid_synth`, called from `destroySynthPlayer` in `Engine::stopImpl`.
-   - Not yet investigated. Start with a run under AddressSanitizer or valgrind, and check whether a playback thread still uses the synth
-     when it is deleted.
-2. **`KEY$` and `INKEY$`** (tokens `_KEY`, `_INKEY`) are stubs that return an empty string (`builtins.cpp`). Reading the keyboard in the
+1. **`TONE` crashes `comal-run`.** The Qt tone player uses Qt Multimedia without a `QCoreApplication` (the CLI has none), and Qt's
+   PipeWire backend crashes in `QMediaDevices::defaultAudioOutput()`. Older than the sound fixes below. Options: give `comal-run` a
+   `QCoreApplication`, or play `TONE` through FluidSynth. Not decided yet.
+2. **`PLAY ... NOWAIT` at the end of a `comal-run` program.** `comal-run` leaves with `std::_Exit` when the program ends, which cuts off
+   melodies still queued (`tests/programs-nonum/abc_data_play.lst`). In the IDE they play on. Not decided whether `comal-run` should wait.
+3. **`KEY$` and `INKEY$`** (tokens `_KEY`, `_INKEY`) are stubs that return an empty string (`builtins.cpp`). Reading the keyboard in the
    console terminal needs a new `IOInterface` call. Not decided yet.
+
+Done: the FluidSynth crash. Playback threads used the synth after the engine had deleted it (each IDE run deletes the old
+interpreter's engine). Work on other threads is now tracked (`libcomal-sound/src/playback_tracker.h`) and waited for, and melodies are
+played in order by one thread per synth. At the same time, `PLAY` options (`NOWAIT`, `ASYNC`, `VOL`, `DUR`) are recognised (they never
+were), `PLAY "STOP"` ends the whole melody and the queued ones, and Stop/Ctrl+C ends a waiting `PLAY` or `TONE`.
 
 Done: COMAL `INPUT` is typed in the console terminal. Direct commands stay in the command box on purpose; programs are written in the editor.
 

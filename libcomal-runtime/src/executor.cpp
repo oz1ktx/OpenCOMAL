@@ -2077,6 +2077,22 @@ static void execDraw(Interpreter& interp, ComalLine* line) {
 
 // ── TONE / PLAY (sound) ───────────────────────────────────────────────
 
+// Wait until a TONE or PLAY has finished. Stop (Escape) silences it and
+// ends the wait, instead of waiting for the end of the melody.
+static void waitForSound(Interpreter& interp, const std::shared_ptr<std::shared_future<void>>& done) {
+    if (!done)
+        return;
+    try {
+        while (done->wait_for(std::chrono::milliseconds(20)) != std::future_status::ready)
+            interp.checkInterrupt();
+    } catch (const EscapeSignal&) {
+        interp.soundEngine().stopActive();
+        throw;
+    } catch (...) {
+        // ignore wait errors
+    }
+}
+
 static void execTone(Interpreter& interp, ComalLine* line) {
     auto* elist = std::get_if<ExpList*>(&line->contents());
     if (!elist || !*elist)
@@ -2139,13 +2155,8 @@ static void execTone(Interpreter& interp, ComalLine* line) {
 
     auto fut = interp.soundEngine().play(spec);
     // Blocking behaviour by default: wait on engine completion unless async requested
-    if (!spec.async && fut) {
-        try {
-            fut->wait();
-        } catch (...) {
-            // ignore wait errors
-        }
-    }
+    if (!spec.async)
+        waitForSound(interp, fut);
 
 }
 
@@ -2176,7 +2187,13 @@ static void execPlay(Interpreter& interp, ComalLine* line) {
 
     // parse remaining parameters (if any)
     for (auto *n = node->next(); n; n = n->next()) {
-        const comal::Expression* e = n->exp();
+        const comal::Expression* full = n->exp();
+        if (!full) continue;
+        // The parser wraps arguments in ExpIsNum/ExpIsString; look inside,
+        // as TONE does, or no option is ever recognised.
+        const comal::Expression* e = full;
+        while (e && (e->opType() == comal::OpType::ExpIsNum || e->opType() == comal::OpType::ExpIsString))
+            e = e->asExp();
         if (!e) continue;
         // If it's a string, allow key=value forms (e.g. "VOL=80", "SF2=/path")
         if (e->opType() == comal::OpType::String) {
@@ -2234,7 +2251,7 @@ static void execPlay(Interpreter& interp, ComalLine* line) {
         }
 
         // If it's numeric, append to params (e.g., PLAY "tone", freq, dur)
-        Value vv = evaluate(interp, e);
+        Value vv = evaluate(interp, full);
         if (vv.isNumeric()) {
             spec.params.push_back(vv.toDouble());
             continue;
@@ -2243,9 +2260,8 @@ static void execPlay(Interpreter& interp, ComalLine* line) {
     }
 
     auto pfut = interp.soundEngine().play(spec);
-    if (!spec.async && pfut) {
-        try { pfut->wait(); } catch (...) {}
-    }
+    if (!spec.async)
+        waitForSound(interp, pfut);
 }
 
 // ── FUNC call from expression ───────────────────────────────────────────

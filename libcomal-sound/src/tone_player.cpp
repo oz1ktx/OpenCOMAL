@@ -1,6 +1,7 @@
 #ifdef USE_QTMULTIMEDIA
 #include "comal_sound.h"
 #include "comal_abc.h"
+#include "playback_tracker.h"
 
 #include <QAudioFormat>
 #include <QAudioSink>
@@ -247,9 +248,17 @@ std::shared_ptr<std::shared_future<void>> Engine::playImpl(const PlaySpec& spec)
             events = comal::sound::abc::parseABCToTones(spec.name, fallbackABCState());
         }
 
-        std::thread([this, events = std::move(events), prom]() mutable {
+        auto ticket = tracker_->enter();
+        if (!ticket) {
+            try { prom->set_value(); } catch (...) {}
+            return fut;
+        }
+        const std::uint64_t generation = tracker_->generation();
+        std::thread([this, events = std::move(events), prom, generation, ticket = std::move(ticket)]() mutable {
             try {
                 for (const auto& ev : events) {
+                    if (tracker_->stopped(generation))
+                        break;
                     const int durMs = std::max(1, static_cast<int>(std::lround(ev.durationMs)));
                     if (ev.midiNote >= 0 && ev.frequencyHz > 0.0) {
                         comal::sound::PlaySpec toneSpec;
@@ -258,11 +267,14 @@ std::shared_ptr<std::shared_future<void>> Engine::playImpl(const PlaySpec& spec)
                         toneSpec.params.push_back(ev.frequencyHz);
                         toneSpec.params.push_back(static_cast<double>(durMs));
                         auto tfut = this->playImpl(toneSpec);
-                        if (tfut) {
-                            try { tfut->wait(); } catch (...) {}
+                        // The tone starts on the Qt thread, which may be the one
+                        // waiting in stop(): do not wait for it after a stop.
+                        while (tfut && tfut->wait_for(std::chrono::milliseconds(20)) != std::future_status::ready) {
+                            if (tracker_->stopped(generation))
+                                break;
                         }
                     } else {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(durMs));
+                        tracker_->pause(std::chrono::milliseconds(durMs), generation);
                     }
                 }
             } catch (...) {
@@ -302,7 +314,14 @@ std::shared_ptr<std::shared_future<void>> Engine::playImpl(const PlaySpec& spec)
     }
 
     if (QCoreApplication::instance() && QCoreApplication::instance()->thread() != QThread::currentThread()) {
-        QTimer::singleShot(0, QCoreApplication::instance(), [this, freq, sampleCount, sampleRate, ampScale, dur_ms_d, prom]() {
+        // The engine may be gone by the time this runs; the tracker is not.
+        QTimer::singleShot(0, QCoreApplication::instance(),
+                           [this, tracker = tracker_, freq, sampleCount, sampleRate, ampScale, dur_ms_d, prom]() {
+            const auto ticket = tracker->enter();
+            if (!ticket) {
+                try { prom->set_value(); } catch (...) {}
+                return;
+            }
             this->startToneOnQtThread(freq, sampleCount, sampleRate, ampScale, dur_ms_d, prom);
         });
     } else {
@@ -352,34 +371,38 @@ void Engine::startToneOnQtThread(int freq, int sampleCount, int sampleRate, doub
     }
 
     int wait_ms = static_cast<int>(std::lround(dur_ms)) + 50;
-    // Wait on a helper thread, then complete cleanup by playback id.
-    std::thread([this, playbackId, wait_ms]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
+    auto cleanupPlayback = [this, playbackId]() {
+        QIODevice* dev = nullptr;
+        std::shared_ptr<std::promise<void>> done;
+        {
+            std::unique_lock<std::mutex> lk(play_mutex_);
+            auto it = active_playbacks_.find(playbackId);
+            if (it == active_playbacks_.end())
+                return;
+            dev = reinterpret_cast<QIODevice*>(it->second.device);
+            done = it->second.completion;
+            active_playbacks_.erase(it);
+        }
 
-        auto cleanupPlayback = [this, playbackId]() {
-            QIODevice* dev = nullptr;
-            std::shared_ptr<std::promise<void>> done;
-            {
-                std::unique_lock<std::mutex> lk(play_mutex_);
-                auto it = active_playbacks_.find(playbackId);
-                if (it == active_playbacks_.end())
-                    return;
-                dev = reinterpret_cast<QIODevice*>(it->second.device);
-                done = it->second.completion;
-                active_playbacks_.erase(it);
-            }
+        if (dev) {
+            try { dev->close(); } catch (...) {}
+            try { delete dev; } catch (...) {}
+        }
+        if (done) {
+            try { done->set_value(); } catch (...) {}
+        }
+    };
 
-            if (dev) {
-                try { dev->close(); } catch (...) {}
-                try { delete dev; } catch (...) {}
-            }
-            if (done) {
-                try { done->set_value(); } catch (...) {}
-            }
-        };
-
-        // Always do direct cleanup to avoid Qt event loop dependencies
-        // This prevents crashes during static shutdown when QCoreApplication is destroyed
+    // Wait on a helper thread, then complete cleanup by playback id. Cleanup
+    // is direct, without the Qt event loop, which may be shutting down.
+    auto ticket = tracker_->enter();
+    if (!ticket) {   // the engine is stopping
+        cleanupPlayback();
+        return;
+    }
+    const std::uint64_t generation = tracker_->generation();
+    std::thread([this, wait_ms, generation, cleanupPlayback, ticket = std::move(ticket)]() {
+        tracker_->pause(std::chrono::milliseconds(wait_ms), generation);
         cleanupPlayback();
     }).detach();
 }

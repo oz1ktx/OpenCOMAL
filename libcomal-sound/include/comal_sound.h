@@ -16,6 +16,8 @@
 
 namespace comal::sound {
 
+class PlaybackTracker;
+
 struct PlaySpec {
     std::string name;
     double duration = 0.0;
@@ -72,6 +74,9 @@ private:
     bool service_stopping_ = false;
 
     std::atomic<int> volume_{50};
+
+    // Work on other threads that uses this engine; stop() waits for it.
+    std::shared_ptr<PlaybackTracker> tracker_;
 
 #ifdef USE_FLUIDSYNTH
     // Opaque per-engine FluidSynth backend handle.
