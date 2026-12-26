@@ -133,13 +133,114 @@ struct Z80Machine {
     std::vector<std::array<std::uint8_t, 32>> searchResults;   // BDOS 17/18
     std::size_t searchIndex{0};
     std::chrono::steady_clock::time_point startTime{std::chrono::steady_clock::now()};
-    // CP/M 3 BDOS state
-    std::uint8_t multiSectorCount{1};      // BDOS 44
-    std::uint16_t consoleMode{0};          // BDOS 109
-    std::uint8_t outputDelimiter{'$'};     // BDOS 110, used by BDOS 9
-    std::uint16_t programReturnCode{0};    // BDOS 108
+    std::uint8_t cpmVersion{0x22};         // BDOS 12 and the SCB
+    std::time_t scbClockTime{0};           // the second last written to the SCB clock
     MemoryBanks banks;
 };
+
+// ── CP/M 3 system control block ──
+//
+// The SCB is in Z80 memory, between the DPB and the allocation vector,
+// because programs ask BDOS 49 for its address (offset 3Ah) and read it
+// directly. The CP/M 3 settings (return code, console mode, delimiter,
+// multi-sector count, error mode) live only here. DMA address, drive, user
+// and cursor column are copied in after each BDOS and BIOS call (syncScb).
+// Layout from Digital Research's RESBDOS.ASM.
+
+constexpr std::uint16_t kScbAddress = Z80ComImage::kBdosEntryAddress + 0x80;
+namespace scb {
+constexpr int kVersion = 0x05;
+constexpr int kUtilityFlags = 0x06;      // 0Ch, low 2 bits: date format (SETDEF)
+constexpr int kReturnCode = 0x10;        // word
+constexpr int kConsoleWidth = 0x1A;      // columns - 1
+constexpr int kColumn = 0x1B;
+constexpr int kPageLength = 0x1C;        // lines
+constexpr int kPageMode = 0x2C;          // 0 = stop after each page
+constexpr int kPageModeDefault = 0x2D;
+constexpr int kConsoleMode = 0x33;       // word
+constexpr int kOutputDelimiter = 0x37;
+constexpr int kOwnAddress = 0x3A;        // word
+constexpr int kDma = 0x3C;               // word
+constexpr int kDisk = 0x3E;
+constexpr int kUser = 0x44;
+constexpr int kSearchPosition = 0x45;    // word: dcnt, the directory entry found
+constexpr int kSearchFcb = 0x47;         // word: the FCB of the last search first
+constexpr int kSearchLength = 0x49;      // bytes of the FCB matched: 15, or 1 for '?'
+constexpr int kMultiSectorCount = 0x4A;
+constexpr int kErrorMode = 0x4B;
+constexpr int kSearchChain = 0x4C;       // 4 drives, FFh ends
+constexpr int kBdosFlags = 0x57;
+constexpr int kDate = 0x58;              // word: days since 31 Dec 1977
+constexpr int kHour = 0x5A;              // BCD
+constexpr int kMinute = 0x5B;
+constexpr int kSecond = 0x5C;
+constexpr int kCommonBase = 0x5D;        // word: 0 = not banked
+constexpr int kErrorJump = 0x5F;         // JP to the BDOS error handler
+constexpr int kTopOfTpa = 0x62;          // word
+constexpr int kSize = 0x64;
+}
+// The error jump leads to a RET just after the SCB.
+constexpr std::uint16_t kScbErrorHandler = kScbAddress + scb::kSize;
+
+std::uint8_t& scbByte(Z80Machine& machine, int offset)
+{
+    return machine.memory[kScbAddress + offset];
+}
+
+std::uint16_t scbWord(const Z80Machine& machine, int offset)
+{
+    return static_cast<std::uint16_t>(machine.memory[kScbAddress + offset]
+                                      | (machine.memory[kScbAddress + offset + 1] << 8));
+}
+
+void setScbWord(Z80Machine& machine, int offset, std::uint16_t value)
+{
+    machine.memory[kScbAddress + offset] = static_cast<std::uint8_t>(value & 0xFF);
+    machine.memory[kScbAddress + offset + 1] = static_cast<std::uint8_t>(value >> 8);
+}
+
+/// The SCB as CP/M 3 sets it up at a cold start: an 80x24 console, page mode on.
+void initScb(Z80Machine& machine)
+{
+    std::fill_n(machine.memory.begin() + kScbAddress, scb::kSize, std::uint8_t{0});
+    scbByte(machine, scb::kVersion) = machine.cpmVersion;
+    scbByte(machine, scb::kConsoleWidth) = 79;
+    scbByte(machine, scb::kPageLength) = 24;
+    scbByte(machine, scb::kOutputDelimiter) = '$';
+    setScbWord(machine, scb::kOwnAddress, kScbAddress);
+    setScbWord(machine, scb::kDma, Z80ComImage::kDefaultDmaAddress);
+    scbByte(machine, scb::kMultiSectorCount) = 1;
+    scbByte(machine, scb::kSearchChain + 1) = 0xFF;
+    scbByte(machine, scb::kSearchChain + 2) = 0xFF;
+    scbByte(machine, scb::kSearchChain + 3) = 0xFF;
+    scbByte(machine, scb::kBdosFlags) = 0x80;
+    scbByte(machine, scb::kErrorJump) = 0xC3;
+    setScbWord(machine, scb::kErrorJump + 1, kScbErrorHandler);
+    machine.memory[kScbErrorHandler] = 0xC9;
+    setScbWord(machine, scb::kTopOfTpa, Z80ComImage::kBdosEntryAddress);
+}
+
+void refreshScbClock(Z80Machine& machine);
+
+/// Copy the emulator's own state into the SCB, for programs that read it
+/// directly. The clock is kept current too, as a BIOS clock interrupt would.
+void syncScb(Z80Machine& machine)
+{
+    if (std::time(nullptr) != machine.scbClockTime) {
+        refreshScbClock(machine);
+    }
+    setScbWord(machine, scb::kDma, machine.dmaAddress);
+    scbByte(machine, scb::kDisk) = machine.currentDrive;
+    scbByte(machine, scb::kUser) = machine.currentUser;
+    scbByte(machine, scb::kColumn) = static_cast<std::uint8_t>(std::min(machine.consoleColumn, 255));
+}
+
+/// BDOS 44 count: 1 to 128, whatever a program has written into the SCB.
+std::uint8_t multiSectorCount(Z80Machine& machine)
+{
+    const std::uint8_t count = scbByte(machine, scb::kMultiSectorCount);
+    return count == 0 ? 1 : std::min<std::uint8_t>(count, 128);
+}
 
 /// A byte in a memory bank. Only bank 0 exists, so this is plain memory for
 /// every bank; it is the one place to change when banks are added.
@@ -194,7 +295,7 @@ void bdosConsoleOut(Z80Machine& machine, std::uint8_t ch)
 /// (BDOS 109, bit 2) TAB is sent as it is.
 void bdosProgramOut(Z80Machine& machine, std::uint8_t ch)
 {
-    if (machine.consoleMode & 0x04) {
+    if (scbWord(machine, scb::kConsoleMode) & 0x04) {
         appendConsoleOutput(machine, static_cast<char>(ch));
     } else {
         bdosConsoleOut(machine, ch);
@@ -1048,9 +1149,10 @@ void enterCommandPrompt(Z80Machine& machine, const std::string& command = {})
     machine.dmaAddress = Z80ComImage::kDefaultDmaAddress;
     // A warm start resets the CP/M 3 settings; the return code is kept, so a
     // chained program can read it.
-    machine.multiSectorCount = 1;
-    machine.consoleMode = 0;
-    machine.outputDelimiter = '$';
+    scbByte(machine, scb::kMultiSectorCount) = 1;
+    setScbWord(machine, scb::kConsoleMode, 0);
+    scbByte(machine, scb::kOutputDelimiter) = '$';
+    scbByte(machine, scb::kErrorMode) = 0;
     if (!driveDirectory(machine, machine.memory[kCurrentDiskAddress] & 0x0F)) {
         machine.memory[kCurrentDiskAddress] &= 0xF0;
     }
@@ -1192,7 +1294,8 @@ BdosOutcome transferRecords(Z80Machine& machine, std::uint16_t fcbAddr, bool ran
     const std::uint32_t randomRecord = fcbRandomRecord(machine, fcbAddr);
     std::uint8_t code = 0;
     std::uint8_t done = 0;
-    for (; done < machine.multiSectorCount; ++done) {
+    const std::uint8_t count = multiSectorCount(machine);
+    for (; done < count; ++done) {
         machine.dmaAddress = static_cast<std::uint16_t>(dma + done * kRecordSize);
         if (random) {
             setFcbRandomRecord(machine, fcbAddr, randomRecord + done);
@@ -1262,6 +1365,30 @@ void bdosDirectBiosCall(Z80Machine& machine, std::uint16_t pb)
     dispatchBios(machine, mem(machine, pb));
 }
 
+/// BDOS 49: get or set an SCB field. DE points to the offset, then FFh (set
+/// a byte), FEh (set a word) or anything else (get the word), then the value.
+/// Offsets from 99 on are ignored, as in CP/M 3.
+std::optional<std::uint16_t> bdosSystemControlBlock(Z80Machine& machine, std::uint16_t pb)
+{
+    const std::uint8_t offset = mem(machine, pb);
+    if (offset >= 99) {
+        return std::nullopt;
+    }
+    const std::uint8_t mode = mem(machine, pb + 1);
+    if (mode == 0xFF) {
+        scbByte(machine, offset) = mem(machine, pb + 2);
+        return std::nullopt;
+    }
+    if (mode == 0xFE) {
+        setScbWord(machine, offset, memWord(machine, pb + 2));
+        return std::nullopt;
+    }
+    if (offset >= scb::kDate - 1 && offset <= scb::kSecond) {
+        refreshScbClock(machine);
+    }
+    return scbWord(machine, offset);
+}
+
 /// BDOS 99: cut the file named in the FCB after its random record.
 std::uint8_t bdosTruncateFile(Z80Machine& machine, std::uint16_t fcbAddr)
 {
@@ -1283,23 +1410,74 @@ std::uint8_t toBcd(int value)
     return static_cast<std::uint8_t>(((value / 10) << 4) | (value % 10));
 }
 
-/// BDOS 105: the host's local time at DE as CP/M 3 keeps it: days since
-/// 31 December 1977 (day 1 is 1 January 1978), hour and minute in BCD.
-/// Returns the seconds in BCD.
-std::uint8_t bdosGetDateTime(Z80Machine& machine, std::uint16_t addr)
+/// The host's local time into the SCB as CP/M 3 keeps it: days since
+/// 31 December 1977 (day 1 is 1 January 1978), then hour, minute and second in BCD.
+void refreshScbClock(Z80Machine& machine)
 {
     const std::time_t now = std::time(nullptr);
+    machine.scbClockTime = now;
     std::tm local{};
     localtime_r(&now, &local);
     using namespace std::chrono;
     const sys_days today = year{local.tm_year + 1900} / month{static_cast<unsigned>(local.tm_mon + 1)}
                          / day{static_cast<unsigned>(local.tm_mday)};
     const auto days = (today - sys_days{year{1978} / January / 1}).count() + 1;
-    mem(machine, addr) = static_cast<std::uint8_t>(days & 0xFF);
-    mem(machine, addr + 1) = static_cast<std::uint8_t>((days >> 8) & 0xFF);
-    mem(machine, addr + 2) = toBcd(local.tm_hour);
-    mem(machine, addr + 3) = toBcd(local.tm_min);
-    return toBcd(std::min(local.tm_sec, 59));
+    setScbWord(machine, scb::kDate, static_cast<std::uint16_t>(days));
+    scbByte(machine, scb::kHour) = toBcd(local.tm_hour);
+    scbByte(machine, scb::kMinute) = toBcd(local.tm_min);
+    scbByte(machine, scb::kSecond) = toBcd(std::min(local.tm_sec, 59));
+}
+
+/// CP/M 3 date stamp (days since 31 Dec 1977, BCD hour and minute) for a host time.
+std::array<std::uint8_t, 4> cpmDateStamp(std::time_t when)
+{
+    std::tm local{};
+    localtime_r(&when, &local);
+    using namespace std::chrono;
+    const sys_days date = year{local.tm_year + 1900} / month{static_cast<unsigned>(local.tm_mon + 1)}
+                        / day{static_cast<unsigned>(local.tm_mday)};
+    const auto days = (date - sys_days{year{1978} / January / 1}).count() + 1;
+    if (days < 1 || days > 0xFFFF) {
+        return {};
+    }
+    return {static_cast<std::uint8_t>(days & 0xFF), static_cast<std::uint8_t>(days >> 8),
+            toBcd(local.tm_hour), toBcd(local.tm_min)};
+}
+
+/// BDOS 102: the file's date stamps and password mode into its FCB. There
+/// are no passwords (byte 12 = 0) and no creation dates (bytes 24-27 = 0);
+/// the update stamp (bytes 28-31) is the host file's modification time.
+std::uint8_t bdosReadFileStamps(Z80Machine& machine, std::uint16_t fcbAddr)
+{
+    const std::optional<std::filesystem::path> path = fcbHostFile(machine, fcbAddr);
+    if (!path) {
+        return 0xFF;
+    }
+    mem(machine, fcbAddr + 12) = 0;
+    for (std::uint32_t i = 24; i < 32; ++i) {
+        mem(machine, fcbAddr + i) = 0;
+    }
+    std::error_code ec;
+    const auto modified = std::filesystem::last_write_time(*path, ec);
+    if (!ec) {
+        const auto system = std::chrono::clock_cast<std::chrono::system_clock>(modified);
+        const auto stamp = cpmDateStamp(std::chrono::system_clock::to_time_t(system));
+        for (std::uint32_t i = 0; i < 4; ++i) {
+            mem(machine, fcbAddr + 28 + i) = stamp[i];
+        }
+    }
+    return 0x00;
+}
+
+/// BDOS 105: date, hour and minute at DE; returns the seconds. The SCB is
+/// updated too: DATE.COM calls BDOS 105, then reads the time there.
+std::uint8_t bdosGetDateTime(Z80Machine& machine, std::uint16_t addr)
+{
+    refreshScbClock(machine);
+    for (int i = 0; i < 4; ++i) {
+        mem(machine, addr + static_cast<std::uint32_t>(i)) = scbByte(machine, scb::kDate + i);
+    }
+    return scbByte(machine, scb::kSecond);
 }
 
 /// BDOS 152: parse "d:name.typ;password" from the text whose address is at
@@ -1451,7 +1629,7 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
         break;
     case 9: { // print string ending in '$' (or the delimiter set with BDOS 110)
         std::uint16_t addr = de;
-        for (std::size_t i = 0; i < Z80ComImage::kMemorySize && machine.memory[addr] != machine.outputDelimiter; ++i) {
+        for (std::size_t i = 0; i < Z80ComImage::kMemorySize && machine.memory[addr] != scbByte(machine, scb::kOutputDelimiter); ++i) {
             bdosProgramOut(machine, machine.memory[addr]);
             addr = static_cast<std::uint16_t>(addr + 1);
         }
@@ -1477,8 +1655,8 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
     case 11:  // console status
         outcome.result = consoleKeyAvailable(machine) ? 0xFF : 0x00;
         break;
-    case 12:  // version: CP/M 2.2
-        outcome.result = 0x0022;
+    case 12:  // version: 22h, or 31h when the run asks for CP/M 3
+        outcome.result = machine.cpmVersion;
         outcome.wordResult = true;
         break;
     case 13:  // reset disk system
@@ -1505,9 +1683,14 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
     case 17:  // search first
         collectSearchResults(machine, de);
         outcome.result = bdosSearchNext(machine);
+        // CP/M 3 keeps the search in the SCB; ERASE saves it and puts it back.
+        setScbWord(machine, scb::kSearchFcb, de);
+        scbByte(machine, scb::kSearchLength) = mem(machine, de) == '?' ? 1 : 15;
+        setScbWord(machine, scb::kSearchPosition, static_cast<std::uint16_t>(machine.searchIndex - 1));
         break;
     case 18:  // search next
         outcome.result = bdosSearchNext(machine);
+        setScbWord(machine, scb::kSearchPosition, static_cast<std::uint16_t>(machine.searchIndex - 1));
         break;
     case 19:
         outcome.result = bdosDeleteFile(machine, de);
@@ -1579,13 +1762,14 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
     // that call them without checking the version.
     case 44:  // set multi-sector count: 1 to 128 records per read or write
         if (e >= 1 && e <= 128) {
-            machine.multiSectorCount = e;
+            scbByte(machine, scb::kMultiSectorCount) = e;
             outcome.result = 0x00;
         } else {
             outcome.result = 0xFF;
         }
         break;
-    case 45:  // set BDOS error mode: errors are always returned, nothing to do
+    case 45:  // set BDOS error mode: kept in the SCB; errors are always returned
+        scbByte(machine, scb::kErrorMode) = e;
         break;
     case 46:
         outcome.result = bdosDiskFreeSpace(machine, e);
@@ -1596,11 +1780,20 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
     case 48:  // flush buffers: host writes are already done
         outcome.result = 0x00;
         break;
+    case 49:
+        if (const auto value = bdosSystemControlBlock(machine, de)) {
+            outcome.result = *value;
+            outcome.wordResult = true;
+        }
+        break;
     case 50:  // direct BIOS call: A and HL are the BIOS function's results
         bdosDirectBiosCall(machine, de);
         break;
     case 99:
         outcome.result = bdosTruncateFile(machine, de);
+        break;
+    case 102:
+        outcome.result = bdosReadFileStamps(machine, de);
         break;
     case 104: // set date and time: the host clock is left alone
         break;
@@ -1609,25 +1802,25 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
         break;
     case 108: // get (DE = FFFFh) or set the program return code
         if (de == 0xFFFF) {
-            outcome.result = machine.programReturnCode;
+            outcome.result = scbWord(machine, scb::kReturnCode);
             outcome.wordResult = true;
         } else {
-            machine.programReturnCode = de;
+            setScbWord(machine, scb::kReturnCode, de);
         }
         break;
     case 109: // get (DE = FFFFh) or set the console mode; only bit 2 (raw output) has an effect
         if (de == 0xFFFF) {
-            outcome.result = machine.consoleMode;
+            outcome.result = scbWord(machine, scb::kConsoleMode);
             outcome.wordResult = true;
         } else {
-            machine.consoleMode = de;
+            setScbWord(machine, scb::kConsoleMode, de);
         }
         break;
     case 110: // get (DE = FFFFh) or set the BDOS 9 string delimiter
         if (de == 0xFFFF) {
-            outcome.result = machine.outputDelimiter;
+            outcome.result = scbByte(machine, scb::kOutputDelimiter);
         } else {
-            machine.outputDelimiter = e;
+            scbByte(machine, scb::kOutputDelimiter) = e;
         }
         break;
     case 111: { // print block: DE points to the address and length of the text
@@ -1677,7 +1870,8 @@ void dispatchBdos(Z80Machine& machine)
     // Describe the FCB before the call changes it (trace only).
     std::string detail;
     const bool usesFcb = (functionId >= 15 && functionId <= 23) || functionId == 30
-                      || (functionId >= 33 && functionId <= 36) || functionId == 40 || functionId == 99;
+                      || (functionId >= 33 && functionId <= 36) || functionId == 40 || functionId == 99
+                      || functionId == 102;
     if (machine.bdosTrace && usesFcb) {
         const std::uint8_t dr = mem(machine, de);
         std::ostringstream text;
@@ -1704,6 +1898,7 @@ void dispatchBdos(Z80Machine& machine)
         stopMachine(machine, Z80ExitReason::InternalError);
     }
 
+    syncScb(machine);
     if (outcome.result) {
         const std::uint16_t value = *outcome.result;
         if (outcome.wordResult) {
@@ -1876,6 +2071,7 @@ void dispatchBios(Z80Machine& machine, int function)
     // Exceptions must not unwind through the C Z80 core.
     try {
         handleBios(machine, function);
+        syncScb(machine);
         if (machine.biosTrace) {
             machine.biosTrace(BiosTraceEvent{function, bc, caller, Z80_A(cpu), Z80_HL(cpu)});
         }
@@ -2281,6 +2477,9 @@ RunResult runZ80ComProgram(const RunRequest& request,
             machine.hostBaseDir = absolute.lexically_normal();
         }
     }
+    machine.cpmVersion = request.cpmVersion;
+    initScb(machine);
+    syncScb(machine);
     setupCcpEnvironment(machine, request.commandTail.toStdString());
 
     Z80 cpu{};
@@ -2342,7 +2541,7 @@ RunResult runZ80ComProgram(const RunRequest& request,
     }
     result.exitDescription = describeExit(machine);
     result.instructionCount = instructionCount;
-    result.programReturnCode = machine.programReturnCode;
+    result.programReturnCode = scbWord(machine, scb::kReturnCode);
     if (!machine.consoleOutput.empty() && !request.consoleOutputSink) {
         result.z80RuntimeOutput = QString::fromStdString(machine.consoleOutput);
     }

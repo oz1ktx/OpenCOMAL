@@ -6,6 +6,7 @@ They are test fixtures and are not shipped with OpenCOMAL.
 | Path | Origin | License |
 |---|---|---|
 | `cpm22/*.COM`, `cpm22/DUMP.ASM` | Digital Research CP/M 2.2 distribution disk (Xerox 1800 build), `cpm22-b.zip` from http://www.cpm.z80.de/ | DRDOS, Inc. (Bryan Sparks) July 2022 grant to "use, distribute, modify… CP/M and its derivatives". It replaced the 2001 Lineo grant, which was limited to that website. See http://www.cpm.z80.de/license.html |
+| `cpm3/*.COM`, `cpm3/HELP.HLP`, `cpm3/README.ORIG` | Digital Research CP/M 3 utilities with John Elliott's year-2000 fixes, `cpm3bin_unix.zip` from http://www.cpm.z80.de/ (its README is kept as `README.ORIG`) | Same DRDOS, Inc. July 2022 grant as `cpm22/` |
 | `bbcbasic/BBCBASIC.COM` | R.T. Russell, https://github.com/rtrussell/BBCZ80 (`bin/cpm`, built for RunCPM) | zlib, see `bbcbasic/licence.txt` |
 | `zex/ZEXDOC.COM` | Frank Cringle's Z80 instruction exerciser, from https://github.com/anotherlin/z80emu `testfiles/` | GPL-2.0 |
 | `TEST.TXT` | Small CR/LF text file, padded with `^Z`, used as input | — |
@@ -27,10 +28,30 @@ Run them with `build/libcomal-cpm/cpm-run` (`-t` traces BDOS and BIOS calls, wit
 | `BBCBASIC.COM` | interactive | ✅ statements, `SAVE`/`LOAD`, `*DIR` |
 | `ZEXDOC.COM` | `-m 0` (takes minutes) | every group reached so far passes |
 
+CP/M 3 utilities (`cpm3/`) need `cpm-run -3`, which makes BDOS 12 report 3.1. Without it they print "Requires CP/M 3" (`cpm3_needs_version`).
+Tested by the `cpm3_utilities` and `cpm3_files` scenarios.
+
+| Program | Try it with | Status |
+|---|---|---|
+| `DATE.COM` | `DATE` | ✅ shows the host's date and time, in the format set with SETDEF |
+| `DIR.COM` | `DIR [FULL]` | ✅ sorted listing with sizes and attributes |
+| `SHOW.COM` | `SHOW`, `SHOW [DRIVES]`, `SHOW [USERS]` | ✅ free space, drive characteristics, users |
+| `TYPE.COM` | `TYPE TEST.TXT` | ✅ shows the file, with page mode |
+| `SETDEF.COM` | `SETDEF`, `SETDEF [UK]` | ✅ shows and changes the SCB settings |
+| `HELP.COM` | `HELP DATE` | ✅ reads `HELP.HLP` |
+| `PIP.COM`, `RENAME.COM`, `ERASE.COM` | `PIP COPY.TXT=TEST.TXT`, `RENAME NEW.TXT=COPY.TXT`, `ERASE NEW*.TXT` | ✅ |
+| `ED.COM` | `ED TEST.TXT` | ✅ edits; uses BDOS 102 for the file's date stamps |
+| `SID.COM` | `SID`, then `D100`, `G0` | ✅ by hand |
+| `DEVICE.COM` | `DEVICE` | ✅ shows no physical devices (the BIOS has an empty device table) |
+| `GET.COM`, `PUT.COM`, `SAVE.COM`, `SUBMIT.COM`, `SET.COM` | | ❌ they carry an RSX (resident system extension) behind a CP/M 3 header, which needs the CP/M 3 loader. They return at once |
+| `GENCPM.COM`, `COPYSYS.COM`, `GENCOM.COM`, `HEXCOM.COM`, `PATCH.COM`, `DUMP.COM`, `CCP.COM` | | not tried: system building tools, or the CP/M 3 CCP |
+
 Notes:
 - `cpm22/DUMP.ASM` is damaged on the original distribution disk: part of its variable area was overwritten with
   `E5` filler bytes. ASM reports the undefined labels (`U`) exactly as real CP/M would. `HELLO.ASM` is a clean source for the ASM test.
 - CP/M files are whole 128-byte records, so copies of `TEST.TXT` (26 bytes) come out as 128 bytes padded with `^Z`.
+- At the CP/M 2.2 prompt, `DIR`, `TYPE`, `ERA`, `REN`, `SAVE` and `USER` are the CCP's own commands. Type `A:DIR` or `A:TYPE` to run the
+  CP/M 3 programs of that name instead.
 - Drives: A: is the drive folder. B: to P: are subfolders named `B` to `P` inside it, when they exist.
 - None of these programs call the BIOS directly. The BIOS jump table is covered by `test_bios_jump_table` in
   `comal-ide/tests/test_z80_backend_bdos.cpp`. Microsoft BASIC-80 5.21 (not included: proprietary) has been checked by hand, and copies

@@ -48,8 +48,10 @@ bash tests/run_tests.sh                               # COMAL program tests only
 - CP/M memory layout: program loaded at `0100h`, warm boot at `0000h`, `0005h` holds `JP F000h`,
   and BDOS is trapped when the CPU fetches `F000h` (so programs like DDT can redirect `0005h`).
   The command tail is at `0080h` (also the default DMA), and the default FCBs are at `005Ch`/`006Ch` (`RunRequest::commandTail`).
-- BDOS: all CP/M 2.2 functions 0–40 are implemented, plus 248 (RunCPM ms timer) and the CP/M 3 functions 44–48, 50, 99,
-  104/105, 108–112 and 152. BDOS 12 still reports 2.2. Results follow CP/M 2.2: A=L, B=H (multi-sector errors put the record
+- BDOS: all CP/M 2.2 functions 0–40 are implemented, plus 248 (RunCPM ms timer) and the CP/M 3 functions 44–50, 99, 102,
+  104/105, 108–112 and 152. BDOS 12 reports 2.2, or 3.1 with `RunRequest::cpmVersion = 0x31` (`cpm-run -3`); DRI's CP/M 3 utilities in
+  `tests/cpm/cpm3/` then run. The CP/M 3 SCB is real memory at `F080h` (programs read it directly): the CP/M 3 settings live only there, and
+  `syncScb()` copies DMA/drive/user/column/clock in after each call. Programs with an RSX header (first byte C9h) are not supported yet. Results follow CP/M 2.2: A=L, B=H (multi-sector errors put the record
   count in H). An unsupported call stops the run with its number. Chain (47) refills the CCP's command buffer (`enterCommandPrompt(command)`);
   without the prompt, `chainOnly` ends the run when the CCP would ask for the next command.
 - BIOS: the jump table is at `FA00h` (17 CP/M 2.2 entries + 16 CP/M 3 entries), and `0001h` points to its WBOOT entry (`FA03h`). Each entry is a real

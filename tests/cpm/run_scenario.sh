@@ -5,7 +5,8 @@
 #   run_scenario.sh CPM_RUN SCENARIO
 #
 # Scenarios: asm_load, pip_copy, stat_files, ed_insert, bbcbasic_files,
-# ccp_builtins, ccp_programs, ccp_submit, ccp_bad_drive, ccp_rebuild.
+# ccp_builtins, ccp_programs, ccp_submit, ccp_bad_drive, ccp_rebuild,
+# cpm3_utilities, cpm3_files.
 set -u
 
 CPM_RUN=$(realpath "$1")
@@ -16,9 +17,10 @@ trap 'rm -rf "$DRIVE"' EXIT
 
 fail() { echo "FAIL ($SCENARIO): $*"; exit 1; }
 
-# run PROGRAM.COM [ARGS...] with console input in $INPUT; output in $OUT
+# run PROGRAM.COM [ARGS...] with console input in $INPUT and extra cpm-run
+# options in $OPTS (such as -3); output in $OUT
 run() {
-    OUT=$(cd "$DRIVE" && "$CPM_RUN" -m 100000000 -i "${INPUT:-}" "$@" 2>&1)
+    OUT=$(cd "$DRIVE" && "$CPM_RUN" -m 100000000 ${OPTS:-} -i "${INPUT:-}" "$@" 2>&1)
     local status=$?
     echo "--- $* ---"
     echo "$OUT"
@@ -112,6 +114,42 @@ ccp_bad_drive)
     expect "Bdos Err On C: Select"
     [ -e "$DRIVE/TEST.TXT" ] || fail "ERA on a missing drive erased a file on A:"
     expect "A: TEST     TXT"
+    ;;
+cpm3_utilities)
+    # Digital Research's CP/M 3 utilities, with BDOS 12 reporting 3.1 (-3).
+    cp "$FIXTURES"/cpm3/*.COM "$FIXTURES"/cpm3/HELP.HLP "$FIXTURES"/TEST.TXT "$DRIVE"/
+    OPTS=-3
+    run DATE.COM
+    expect "$(date +%m/%d/%Y)"
+    run DIR.COM '*.TXT [FULL]'
+    expect "TEST     TXT     2k      1 Dir RW"
+    expect "Total Records =       1"
+    run SHOW.COM
+    expect "A: RW, Space:"
+    run TYPE.COM TEST.TXT
+    expect "HELLO CP/M"
+    INPUT=$'\r' run HELP.COM DATE
+    expect "The DATE command lets you display and set the date"
+    # SETDEF changes the date format in the SCB, which DATE reads in the same session.
+    INPUT=$'SETDEF [UK]\rDATE\rEXIT\r' run
+    expect "Date format used     - UK"
+    expect "$(date +%d/%m/%Y)"
+    ;;
+cpm3_files)
+    cp "$FIXTURES"/cpm3/PIP.COM "$FIXTURES"/cpm3/RENAME.COM "$FIXTURES"/cpm3/ERASE.COM \
+       "$FIXTURES"/cpm3/ED.COM "$FIXTURES"/TEST.TXT "$DRIVE"/
+    OPTS=-3
+    run PIP.COM COPY.TXT=TEST.TXT
+    cmp -s -n 26 "$DRIVE/COPY.TXT" "$FIXTURES/TEST.TXT" || fail "PIP did not copy TEST.TXT"
+    run RENAME.COM NEW.TXT=COPY.TXT
+    [ -e "$DRIVE/NEW.TXT" ] && [ ! -e "$DRIVE/COPY.TXT" ] || fail "RENAME did not rename COPY.TXT"
+    # ERASE puts its search back through the SCB after each file it deletes.
+    cp "$DRIVE/NEW.TXT" "$DRIVE/NEW2.TXT"
+    run ERASE.COM 'NEW*.TXT'
+    [ ! -e "$DRIVE/NEW.TXT" ] && [ ! -e "$DRIVE/NEW2.TXT" ] || fail "ERASE did not erase NEW*.TXT"
+    INPUT=$'#a\ri\rADDED LINE\r\x1a\re\r' run ED.COM TEST.TXT
+    head -1 "$DRIVE/TEST.TXT" | grep -q "^ADDED LINE" || fail "ED did not insert the line"
+    [ -e "$DRIVE/TEST.BAK" ] || fail "ED did not keep TEST.BAK"
     ;;
 ccp_rebuild)
     CCP=$FIXTURES/../../libcomal-cpm/ccp

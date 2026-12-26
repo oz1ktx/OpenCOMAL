@@ -1243,6 +1243,60 @@ pb:     db 4, 0 : dw '!', 0, 0
     PASS();
 }
 
+void test_cpm3_system_control_block(const std::filesystem::path& dir)
+{
+    TEST(cpm3_system_control_block);
+
+    // BDOS 49 gets and sets SCB fields; the SCB is in memory, so the values
+    // set through BDOS 108/110/44 show there, and direct writes reach the BDOS.
+    // BDOS 102 reports no password and the host file's modification date.
+    const std::string source = R"(
+    ORG $0100
+bdos    equ 5
+    ld de,pbver : ld c,49 : call bdos : cp $22 : jp nz,fail   ; version byte
+    ld de,pbscb : ld c,49 : call bdos : ld (scb),hl           ; SCB address
+    ld e,'#' : ld c,110 : call bdos
+    ld ix,(scb) : ld a,(ix+$37) : call putc                   ; '#', read directly
+    ld (ix+$37),'%'                                           ; direct write...
+    ld de,str : ld c,9 : call bdos                            ; ...ends BDOS 9 at '%'
+    ld de,pbwid : ld c,49 : call bdos                         ; set width to 39
+    ld de,pbgwid : ld c,49 : call bdos : cp 39 : jp nz,fail
+    ld de,pbrc : ld c,49 : call bdos                          ; set return code word
+    ld de,$FFFF : ld c,108 : call bdos
+    ld de,$4321 : or a : sbc hl,de : jp nz,fail
+    ld e,7 : ld c,44 : call bdos
+    ld a,(ix+$4A) : cp 7 : jp nz,fail                         ; multi-sector count
+    ld de,$4000 : ld c,26 : call bdos
+    ld l,(ix+$3C) : ld h,(ix+$3D) : ld de,$4000 : or a : sbc hl,de : jp nz,fail   ; DMA
+    ld de,pbbad : ld c,49 : call bdos                         ; offset 99: ignored
+    ld de,fcb : ld c,102 : call bdos : or a : jp nz,fail
+    ld a,(fcb+12) : or a : jp nz,fail                         ; no password
+    ld hl,(fcb+28) : ld de,17000 : or a : sbc hl,de : jp c,fail   ; modified after 2024
+    ld de,fcb2 : ld c,102 : call bdos : inc a : jp nz,fail    ; no such file
+    ld a,'K' : call putc
+    jp 0
+fail:   ld a,'F' : call putc : jp 0
+putc:   ld e,a : ld c,2 : jp bdos
+scb:    dw 0
+pbver:  db $05, 0
+pbscb:  db $3A, 0
+pbwid:  db $1A, $FF : dw 39
+pbgwid: db $1A, 0
+pbrc:   db $10, $FE : dw $4321
+pbbad:  db 99, $FF : dw 0
+str:    db "AB%C$"
+fcb:    db 0,"SCBTEST ASM" : ds 24
+fcb2:   db 0,"NOFILE  XYZ" : ds 24
+)";
+
+    const auto result = runAsm(dir / "scbtest.asm", source, dir);
+    ASSERT_TRUE(result.ok, "SCB test run failed: " + result.errorMessage.toStdString());
+    ASSERT_TRUE(result.z80RuntimeOutput.toStdString() == "#ABK",
+                "unexpected SCB test output: '" + result.z80RuntimeOutput.toStdString() + "'");
+    ASSERT_TRUE(result.programReturnCode == 0x4321, "return code set through the SCB not reported");
+    PASS();
+}
+
 } // namespace
 
 int main()
@@ -1278,6 +1332,7 @@ int main()
     test_cpm3_parse_filename_and_date(tmpDir);
     test_cpm3_chain_to_program(tmpDir);
     test_cpm3_bios_entries(tmpDir);
+    test_cpm3_system_control_block(tmpDir);
 
     std::cout << "Passed: " << gPassed << " Failed: " << gFailed << "\n";
     return gFailed == 0 ? 0 : 1;

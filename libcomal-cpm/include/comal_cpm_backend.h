@@ -135,6 +135,9 @@ struct RunRequest {
     std::size_t maxInstructions{kDefaultMaxInstructions};
     std::function<void(const BdosTraceEvent&)> bdosTrace;
     std::function<void(const BiosTraceEvent&)> biosTrace;
+    /// Reported by BDOS 12 and in the SCB: 0x22 (CP/M 2.2), or 0x31 for
+    /// programs that require CP/M 3.
+    std::uint8_t cpmVersion{0x22};
 
     static constexpr std::size_t kDefaultMaxInstructions = 2'000'000;
 };

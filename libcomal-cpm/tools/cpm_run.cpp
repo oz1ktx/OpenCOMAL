@@ -46,6 +46,7 @@ void printUsage(std::FILE* out)
         "                     ends when a program waits for input after TEXT is used up.\n"
         "  -m, --max N        stop after N Z80 instructions (default: no limit)\n"
         "  -t, --trace        log every BDOS and BIOS call to stderr\n"
+        "  -3, --cpm3         report CP/M 3.1 instead of 2.2, for programs that require CP/M 3\n"
         "  -h, --help         show this help\n"
         "\n"
         "Exit status: 0 when the program ends normally, 1 on an emulation error, 2 on usage errors,\n"
@@ -74,8 +75,10 @@ const char* bdosName(int fn)
     case 46: return "disk free space (CP/M 3)";
     case 47: return "chain to program (CP/M 3)";
     case 48: return "flush buffers (CP/M 3)";
+    case 49: return "system control block (CP/M 3)";
     case 50: return "direct BIOS call (CP/M 3)";
     case 99: return "truncate file (CP/M 3)";
+    case 102: return "read file date stamps (CP/M 3)";
     case 104: return "set date and time (CP/M 3)";
     case 105: return "get date and time (CP/M 3)";
     case 108: return "program return code (CP/M 3)";
@@ -323,6 +326,7 @@ int main(int argc, char** argv)
     std::optional<std::string> inputText;
     std::size_t maxInstructions = 0;
     bool trace = false;
+    bool cpm3 = false;
 
     int argi = 1;
     for (; argi < argc; ++argi) {
@@ -351,6 +355,8 @@ int main(int argc, char** argv)
             }
         } else if (arg == "-t" || arg == "--trace") {
             trace = true;
+        } else if (arg == "-3" || arg == "--cpm3") {
+            cpm3 = true;
         } else if (arg == "--") {
             ++argi;
             break;
@@ -381,6 +387,7 @@ int main(int argc, char** argv)
     request.commandTail = commandTail;
     request.hostDirectory = driveDir;
     request.maxInstructions = maxInstructions;
+    request.cpmVersion = cpm3 ? 0x31 : 0x22;
     request.consoleInputSource = inputText ? static_cast<IConsoleInput*>(&stringConsole) : &stdinConsole;
     request.consoleOutputSink = [&stringConsole](const std::string& text) {
         stringConsole.noteOutput();

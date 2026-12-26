@@ -73,6 +73,7 @@ build/libcomal-cpm/cpm-run -d tests/cpm tests/cpm/cpm22/DUMP.COM TEST.TXT
 | `-i TEXT` | Type `TEXT` instead of reading the keyboard; `\r` is Return, `\xHH` is any character |
 | `-m N` | Stop after `N` instructions |
 | `-t` | Log every BDOS and BIOS call |
+| `-3` | Report CP/M 3.1 instead of 2.2, for programs that require CP/M 3 |
 
 `cpm-run` exits with 0 when the program ends normally, 1 on an emulation error (such as an unsupported call), and 3 when
 the program reports failure through the CP/M 3 return code (BDOS 108, `FF00h` to `FFFEh`).
@@ -161,7 +162,8 @@ message:
 | Area | Support |
 |---|---|
 | BDOS | All CP/M 2.2 functions, 0 to 40. An unknown call stops the program and reports its number |
-| CP/M 3 BDOS | 44 multi-sector count, 45 error mode, 46 free space, 47 chain, 48 flush, 50 direct BIOS call, 99 truncate, 104/105 date and time (the host clock, which is never set), 108 return code, 109 console mode (only raw output has an effect), 110 `$` delimiter, 111/112 print and list block, 152 parse filename. The version (BDOS 12) is still 2.2, so programs that need CP/M 3 refuse to start |
+| CP/M 3 BDOS | 44 multi-sector count, 45 error mode, 46 free space, 47 chain, 48 flush, 49 system control block, 50 direct BIOS call, 99 truncate, 102 file date stamps (the host file's modification time), 104/105 date and time (the host clock, which is never set), 108 return code, 109 console mode (only raw output has an effect), 110 `$` delimiter, 111/112 print and list block, 152 parse filename. BDOS 12 reports 2.2 unless you ask for 3.1 with `cpm-run -3` |
+| CP/M 3 programs | Digital Research's CP/M 3 utilities run with `cpm-run -3`: DATE, DIR, SHOW, TYPE, SETDEF, HELP, PIP, ED, ERASE, RENAME, SID. Programs with an attached RSX (GET, PUT, SAVE, SUBMIT, SET) do not, and the prompt is still the CP/M 2.2 CCP: type `A:DIR` for the CP/M 3 DIR, because plain `DIR` is the CCP's own |
 | BIOS | Console calls work. The printer and punch discard output, and the reader is always empty |
 | CP/M 3 BIOS | Entries 17–32 are in the jump table. `MOVE` copies memory, the device and drive tables are empty, and the bank calls are accepted but there is only one 64K bank. A call past the table stops the program |
 | Disk sectors | Reading and writing them directly returns an error, because drives are folders. Disk repair and format tools will not work |
