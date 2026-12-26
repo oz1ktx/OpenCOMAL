@@ -7,7 +7,7 @@
 
 namespace comal::cpm {
 
-void writeCpmVectors(std::array<std::uint8_t, Z80ComImage::kMemorySize>& memory)
+void writeCpmVectors(std::array<std::uint8_t, Z80ComImage::kMemorySize>& memory, bool biosTable)
 {
     const auto putJump = [&memory](std::size_t address, int target) {
         memory[address] = 0xC3;
@@ -17,6 +17,9 @@ void writeCpmVectors(std::array<std::uint8_t, Z80ComImage::kMemorySize>& memory)
 
     putJump(Z80ComImage::kWarmBootAddress, Z80ComImage::kBiosAddress + 3);   // BIOS WBOOT
     putJump(Z80ComImage::kBdosVectorAddress, Z80ComImage::kBdosEntryAddress);
+    if (!biosTable) {
+        return;
+    }
 
     for (int function = 0; function < Z80ComImage::kBiosTableSlots; ++function) {
         putJump(static_cast<std::size_t>(Z80ComImage::kBiosAddress + 3 * function),

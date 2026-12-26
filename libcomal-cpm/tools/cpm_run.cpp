@@ -77,7 +77,11 @@ const char* bdosName(int fn)
     case 48: return "flush buffers (CP/M 3)";
     case 49: return "system control block (CP/M 3)";
     case 50: return "direct BIOS call (CP/M 3)";
+    case 59: return "load overlay (CP/M 3)";
+    case 60: return "call RSX (CP/M 3)";
     case 99: return "truncate file (CP/M 3)";
+    case 100: return "set directory label (CP/M 3)";
+    case 101: return "directory label data (CP/M 3)";
     case 102: return "read file date stamps (CP/M 3)";
     case 104: return "set date and time (CP/M 3)";
     case 105: return "get date and time (CP/M 3)";

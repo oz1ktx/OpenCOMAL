@@ -11,6 +11,12 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CCP_BINARY})
 file(READ ${CCP_BINARY} CCP_HEX HEX)
 string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," CCP_BYTES "${CCP_HEX}")
 file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ccp_image.inc CONTENT "@CCP_BYTES@\n" @ONLY)
+# The same assembled one page lower, to relocate the CCP below RSXs.
+set(CCP_LOW_BINARY ${CMAKE_CURRENT_SOURCE_DIR}/ccp/CCP-E700.BIN)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CCP_LOW_BINARY})
+file(READ ${CCP_LOW_BINARY} CCP_LOW_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," CCP_LOW_BYTES "${CCP_LOW_HEX}")
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ccp_image_low.inc CONTENT "@CCP_LOW_BYTES@\n" @ONLY)
 
 add_library(comal-cpm STATIC
     src/comal_cpm_backend.cpp
@@ -65,7 +71,7 @@ add_cpm_program_test(cpm_bbcbasic_print "42"
 # Scenarios that write files: each runs in a fresh temporary drive folder.
 foreach(scenario asm_load pip_copy stat_files ed_insert bbcbasic_files
         ccp_builtins ccp_programs ccp_submit ccp_bad_drive ccp_rebuild
-        cpm3_utilities cpm3_files)
+        cpm3_utilities cpm3_files cpm3_rsx)
     add_test(NAME cpm_${scenario}
              COMMAND bash ${CPM_FIXTURES}/run_scenario.sh $<TARGET_FILE:cpm-run> ${scenario})
     set_tests_properties(cpm_${scenario} PROPERTIES TIMEOUT 60)

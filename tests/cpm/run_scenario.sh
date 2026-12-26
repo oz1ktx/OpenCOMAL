@@ -6,7 +6,7 @@
 #
 # Scenarios: asm_load, pip_copy, stat_files, ed_insert, bbcbasic_files,
 # ccp_builtins, ccp_programs, ccp_submit, ccp_bad_drive, ccp_rebuild,
-# cpm3_utilities, cpm3_files.
+# cpm3_utilities, cpm3_files, cpm3_rsx.
 set -u
 
 CPM_RUN=$(realpath "$1")
@@ -151,10 +151,37 @@ cpm3_files)
     head -1 "$DRIVE/TEST.TXT" | grep -q "^ADDED LINE" || fail "ED did not insert the line"
     [ -e "$DRIVE/TEST.BAK" ] || fail "ED did not keep TEST.BAK"
     ;;
+cpm3_rsx)
+    # Programs that carry an RSX. At the prompt the RSX stays below the BDOS
+    # and the CCP is moved below it, so the RSX sees the CCP's calls.
+    for f in SUBMIT GET PUT SAVE SET ED DUMP TYPE; do cp "$FIXTURES/cpm3/$f.COM" "$DRIVE"/; done
+    cp "$FIXTURES"/TEST.TXT "$DRIVE"/
+    OPTS=-3
+    printf 'A:TYPE TEST.TXT\r\n' > "$DRIVE/JOB.SUB"
+    INPUT=$'SUBMIT JOB\r' run
+    expect "A>A:TYPE TEST.TXT"
+    expect "SECOND LINE"
+    INPUT=$'PUT CONSOLE OUTPUT TO FILE OUT.TXT\rA:TYPE TEST.TXT\r' run
+    expect "Putting console output to file: OUT.TXT"
+    grep -q "SECOND LINE" "$DRIVE/OUT.TXT" || fail "PUT did not write the output to OUT.TXT"
+    printf '#a\r\n#t\r\ne\r\n' > "$DRIVE/EDCMDS.TXT"
+    INPUT=$'GET CONSOLE INPUT FROM FILE EDCMDS.TXT\rED TEST.TXT\r' run
+    expect "Getting console input from file: EDCMDS.TXT"
+    expect "1: \*#t"
+    [ -e "$DRIVE/EDCMDS.TXT" ] || fail "GET deleted its input file"
+    # SAVE's RSX catches the next program's warm boot (A:SAVE: SAVE is also a CCP command).
+    INPUT=$'A:SAVE\rA:DUMP TEST.TXT\rSAVED.COM\r100\r1FF\r' run
+    expect "CP/M 3 SAVE"
+    cmp -s -n 256 "$DRIVE/SAVED.COM" "$DRIVE/DUMP.COM" || fail "SAVE did not save DUMP.COM's first page"
+    run SET.COM 'TEST.TXT [RO]'
+    expect "set to directory (DIR), Read Only (RO)"
+    ;;
 ccp_rebuild)
     CCP=$FIXTURES/../../libcomal-cpm/ccp
     bash "$CCP/build_ccp.sh" "$CPM_RUN" "$DRIVE/CCP.BIN" || fail "CCP.ASM does not assemble"
     cmp "$DRIVE/CCP.BIN" "$CCP/CCP.BIN" || fail "CCP.BIN does not match CCP.ASM"
+    bash "$CCP/build_ccp.sh" "$CPM_RUN" "$DRIVE/CCP-E700.BIN" E700 || fail "CCP.ASM does not assemble at E700h"
+    cmp "$DRIVE/CCP-E700.BIN" "$CCP/CCP-E700.BIN" || fail "CCP-E700.BIN does not match CCP.ASM"
     ;;
 *)
     fail "unknown scenario"

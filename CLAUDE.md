@@ -48,19 +48,26 @@ bash tests/run_tests.sh                               # COMAL program tests only
 - CP/M memory layout: program loaded at `0100h`, warm boot at `0000h`, `0005h` holds `JP F000h`,
   and BDOS is trapped when the CPU fetches `F000h` (so programs like DDT can redirect `0005h`).
   The command tail is at `0080h` (also the default DMA), and the default FCBs are at `005Ch`/`006Ch` (`RunRequest::commandTail`).
-- BDOS: all CP/M 2.2 functions 0–40 are implemented, plus 248 (RunCPM ms timer) and the CP/M 3 functions 44–50, 99, 102,
+- BDOS: all CP/M 2.2 functions 0–40 are implemented, plus 248 (RunCPM ms timer) and the CP/M 3 functions 44–50, 59/60, 99–102,
   104/105, 108–112 and 152. BDOS 12 reports 2.2, or 3.1 with `RunRequest::cpmVersion = 0x31` (`cpm-run -3`, IDE setting `CpmDrive/ReportCpm3`); DRI's CP/M 3 utilities in
-  `tests/cpm/cpm3/` then run. The CP/M 3 SCB is real memory at `F080h` (programs read it directly): the CP/M 3 settings live only there, and
-  `syncScb()` copies DMA/drive/user/column/clock in after each call. Programs with an RSX header (first byte C9h) are not supported yet. Results follow CP/M 2.2: A=L, B=H (multi-sector errors put the record
+  `tests/cpm/cpm3/` then run. The CP/M 3 SCB is real memory at `F09Ch` (page offset 9Ch, which RSXs rely on) (programs read it directly): the CP/M 3 settings live only there, and
+  `syncScb()` copies DMA/drive/user/column/clock in after each call. Results follow CP/M 2.2: A=L, B=H (multi-sector errors put the record
   count in H). An unsupported call stops the run with its number. Chain (47) refills the CCP's command buffer (`enterCommandPrompt(command)`);
   without the prompt, `chainOnly` ends the run when the CCP would ask for the next command.
+- RSXs: a program whose first byte is C9h (CP/M 3 header) has its RSXs loaded by `loadRsxProgram()` when the CPU first fetches 0100h,
+  whether `cpm-run` or the CCP loaded it: relocated below the module 0005h leads to and linked in front of the BDOS (F000h ends the chain).
+  At the prompt, `enterCommandPrompt()` keeps the chain, removes RSXs whose remove flag is set, and loads the CCP directly below the lowest RSX,
+  because RSXs ignore calls from above them. The CCP's "resident" SCB flag is set while it runs; each program the CCP starts first sends BDOS 59
+  down the chain (SAVE acts on it). A warm boot does not rewrite the BIOS jump table (RSXs patch it), and BDOS 0 goes through a hooked WBOOT entry.
+  Real BDOS address at SCB page offset 98h. The Y2K build's GET.COM carried the SUBMIT RSX, so `tests/cpm/cpm3/GET.COM` is from the original 3.0 disk.
 - BIOS: the jump table is at `FA00h` (17 CP/M 2.2 entries + 16 CP/M 3 entries), and `0001h` points to its WBOOT entry (`FA03h`). Each entry is a real
   `JP` to its own trap address (`FA80h`+n), because some programs (MBASIC) copy the targets. Console calls work, list/punch/reader
   are dummies, and sector READ/WRITE return an error. Slots 33–41 trap too and stop with "unsupported BIOS function". The DPH is at `FAC0h`,
   after the traps. Bank switching is stubbed (`MemoryBanks`, `bankedByte()`): one 64K bank. `0000h` is not trapped, so programs can install their own warm boot handler.
-- Command prompt: `RunRequest::commandPrompt` runs Digital Research's CCP (`libcomal-cpm/ccp/`, embedded by CMake) at `E800h`. Warm boots
+- Command prompt: `RunRequest::commandPrompt` runs Digital Research's CCP (`libcomal-cpm/ccp/`, embedded by CMake) at `E800h`, or lower
+  when RSXs are loaded: `CCP-E700.BIN` is the same code assembled one page lower, and the bytes that differ are relocated. Warm boots
   and BDOS 0 then reload it through `enterCommandPrompt()` instead of ending the run; `EXIT` ends it. A failed drive select from the CCP must
-  warm boot, or `ERA C:*.*` would erase the current drive. `CCP.BIN` is built from `CCP.ASM` by `build_ccp.sh`; `cpm_ccp_rebuild` checks they match.
+  warm boot, or `ERA C:*.*` would erase the current drive. `CCP.BIN` and `CCP-E700.BIN` are built from `CCP.ASM` by `build_ccp.sh`; `cpm_ccp_rebuild` checks they match.
 - Files: drive A: is the host drive folder, and B:–P: are subfolders named `B`–`P` when present. Every FCB call
   works on the host file named in the FCB, at the record given by the FCB's own s2/ex/cr (or r0–r2). No per-FCB
   state is kept. Names are matched case-insensitively, and new files are created upper-case. Search

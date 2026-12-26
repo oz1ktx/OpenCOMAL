@@ -1325,6 +1325,36 @@ void test_ide_context_reports_cpm3(const std::filesystem::path& dir)
     PASS();
 }
 
+void test_cpm3_rsx_calls_and_warm_boot_hook(const std::filesystem::path& dir)
+{
+    TEST(cpm3_rsx_calls_and_warm_boot_hook);
+
+    // BDOS 59 with DE = 0 removes RSXs (none here), other loads fail; BDOS 60
+    // reaches the BDOS only when no RSX took it; there are no directory labels.
+    // BDOS 0 goes through the BIOS WBOOT entry when a program has hooked it.
+    const std::string source = R"(
+    ORG $0100
+bdos    equ 5
+    ld de,0 : ld c,59 : call bdos : or a : jp nz,fail
+    ld de,$5C : ld c,59 : call bdos : inc a : jp nz,fail
+    ld de,pb : ld c,60 : call bdos : inc a : jp nz,fail
+    ld de,$5C : ld c,101 : call bdos : or a : jp nz,fail
+    ld de,$5C : ld c,100 : call bdos : inc a : jp nz,fail
+    ld hl,(1) : inc hl : ld de,hook : ld (hl),e : inc hl : ld (hl),d   ; hook WBOOT
+    ld c,0 : call bdos
+    ld e,'X' : ld c,2 : call bdos
+hook:   ld e,'K' : ld c,2 : call bdos : halt
+fail:   ld e,'F' : ld c,2 : call bdos : halt
+pb:     db 128, 0
+)";
+
+    const auto result = runAsm(dir / "rsxcalls.asm", source, dir);
+    ASSERT_TRUE(result.ok, "RSX call test run failed: " + result.errorMessage.toStdString());
+    ASSERT_TRUE(result.z80RuntimeOutput.toStdString() == "K",
+                "unexpected RSX call output: '" + result.z80RuntimeOutput.toStdString() + "'");
+    PASS();
+}
+
 } // namespace
 
 int main()
@@ -1362,6 +1392,7 @@ int main()
     test_cpm3_bios_entries(tmpDir);
     test_cpm3_system_control_block(tmpDir);
     test_ide_context_reports_cpm3(tmpDir);
+    test_cpm3_rsx_calls_and_warm_boot_hook(tmpDir);
 
     std::cout << "Passed: " << gPassed << " Failed: " << gFailed << "\n";
     return gFailed == 0 ? 0 : 1;

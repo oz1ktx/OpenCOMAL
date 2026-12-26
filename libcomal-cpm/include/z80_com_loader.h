@@ -34,9 +34,11 @@ struct Z80ComImage {
     std::size_t imageSize{0};
 };
 
-/// Write the jumps at 0000h and 0005h and the BIOS jump table. The rest of
-/// memory is left alone, so this also serves as the warm boot repair.
-void writeCpmVectors(std::array<std::uint8_t, Z80ComImage::kMemorySize>& memory);
+/// Write the jumps at 0000h and 0005h and, unless biosTable is false, the
+/// BIOS jump table. The rest of memory is left alone. A warm boot repairs
+/// only the jumps: programs and RSXs may have patched the BIOS table, and
+/// real CP/M does not reload it either.
+void writeCpmVectors(std::array<std::uint8_t, Z80ComImage::kMemorySize>& memory, bool biosTable = true);
 
 bool loadZ80ComImage(const std::string& filePath,
                      Z80ComImage& outImage,

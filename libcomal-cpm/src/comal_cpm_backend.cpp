@@ -42,14 +42,20 @@ constexpr const char* kSjasmplusPath = OPENCOMAL_SJASMPLUS_PATH;
 constexpr const char* kSjasmplusPath = "sjasmplus";
 #endif
 
-/// Digital Research's CCP, assembled for kCcpAddress (see ccp/).
+/// Digital Research's CCP, assembled for kCcpAddress (see ccp/), and the
+/// same assembled one page lower. The bytes that differ are the high bytes
+/// of addresses, so the CCP can be loaded on any page, as MOVCPM did.
 constexpr std::uint8_t kCcpImage[] = {
 #include "ccp_image.inc"
 };
+constexpr std::uint8_t kCcpImageOnePageLower[] = {
+#include "ccp_image_low.inc"
+};
 static_assert(sizeof(kCcpImage) <= Z80ComImage::kCcpSize);
+static_assert(sizeof(kCcpImage) == sizeof(kCcpImageOnePageLower));
 
 constexpr std::uint16_t kCurrentDiskAddress = 0x0004;   // user number (high nibble) and drive
-constexpr std::uint16_t kCcpBufferAddress = Z80ComImage::kCcpAddress + 6;
+constexpr std::uint16_t kCcpBufferOffset = 6;   // max length, then comlen and the text
 
 enum class Z80ExitReason {
     Running,
@@ -129,12 +135,18 @@ struct Z80Machine {
     std::filesystem::path hostBaseDir;
     std::uint16_t dmaAddress{Z80ComImage::kDefaultDmaAddress};
     std::uint8_t currentDrive{0};
+    /// Where the CCP is loaded: E800h, or lower when RSXs are below the BDOS.
+    std::uint16_t ccpAddress{Z80ComImage::kCcpAddress};
     std::uint8_t currentUser{0};
     std::vector<std::array<std::uint8_t, 32>> searchResults;   // BDOS 17/18
     std::size_t searchIndex{0};
     std::chrono::steady_clock::time_point startTime{std::chrono::steady_clock::now()};
     std::uint8_t cpmVersion{0x22};         // BDOS 12 and the SCB
     std::time_t scbClockTime{0};           // the second last written to the SCB clock
+    bool rsxsLoaded{false};                // RSXs are linked in front of the BDOS
+    bool rsxHeaderDone{false};             // the program at 0100h has been through loadRsxProgram
+    bool loadCallDone{false};              // the RSXs have seen BDOS 59 for the program at 0100h
+    bool inLoadCall{false};                // that BDOS 59 is on its way down the RSX chain
     MemoryBanks banks;
 };
 
@@ -147,11 +159,15 @@ struct Z80Machine {
 // and cursor column are copied in after each BDOS and BIOS call (syncScb).
 // Layout from Digital Research's RESBDOS.ASM.
 
-constexpr std::uint16_t kScbAddress = Z80ComImage::kBdosEntryAddress + 0x80;
+// At page offset 9Ch, as in CP/M 3: RSXs such as GET and SUBMIT find SCB
+// fields by putting a page offset in the low byte of the SCB's address.
+constexpr std::uint16_t kScbAddress = Z80ComImage::kBdosEntryAddress + 0x9C;
 namespace scb {
 constexpr int kVersion = 0x05;
 constexpr int kUtilityFlags = 0x06;      // 0Ch, low 2 bits: date format (SETDEF)
 constexpr int kReturnCode = 0x10;        // word
+constexpr int kCcpFlags2 = 0x18;         // bit 5: the CCP is running (GET and SUBMIT check it)
+constexpr std::uint8_t kCcpResident = 0x20;
 constexpr int kConsoleWidth = 0x1A;      // columns - 1
 constexpr int kColumn = 0x1B;
 constexpr int kPageLength = 0x1C;        // lines
@@ -179,8 +195,9 @@ constexpr int kErrorJump = 0x5F;         // JP to the BDOS error handler
 constexpr int kTopOfTpa = 0x62;          // word
 constexpr int kSize = 0x64;
 }
-// The error jump leads to a RET just after the SCB.
-constexpr std::uint16_t kScbErrorHandler = kScbAddress + scb::kSize;
+static_assert((kScbAddress & 0xFF) + scb::kSize == 0x100, "the SCB ends its page");
+// The error jump leads to a RET, kept after the DPB in the BDOS page.
+constexpr std::uint16_t kScbErrorHandler = Z80ComImage::kBdosEntryAddress + 0x20;
 
 std::uint8_t& scbByte(Z80Machine& machine, int offset)
 {
@@ -218,6 +235,9 @@ void initScb(Z80Machine& machine)
     setScbWord(machine, scb::kErrorJump + 1, kScbErrorHandler);
     machine.memory[kScbErrorHandler] = 0xC9;
     setScbWord(machine, scb::kTopOfTpa, Z80ComImage::kBdosEntryAddress);
+    // Just before the SCB, RESBDOS keeps the real BDOS entry (page offset
+    // 98h). GET and SUBMIT call it there to bypass the RSX chain.
+    setScbWord(machine, -4, Z80ComImage::kBdosEntryAddress);
 }
 
 void refreshScbClock(Z80Machine& machine);
@@ -1124,6 +1144,141 @@ bool driveHasDollarFile(const Z80Machine& machine)
     return false;
 }
 
+// ── CP/M 3 RSXs (resident system extensions) ──
+//
+// A CP/M 3 program with RSXs (made with GENCOM) starts with a header page:
+// RET, the program length, and from 0110h one 16-byte entry per RSX (offset
+// in the file, length, a non-banked flag, a name). Each RSX is a page-
+// relocatable image followed by its relocation bitmap. Like Digital
+// Research's LOADER (LOADER3.ASM), loadRsxProgram puts each RSX at the top of
+// memory, relocates it, links it in front of the BDOS, and moves the program
+// down from 0200h to 0100h. An RSX module starts with this prefix:
+constexpr int kRsxNextJump = 0x09;       // JP to the next module (low byte 06h)
+constexpr int kRsxPrevious = 0x0C;       // word: high byte of the previous module's next jump (0007h at the bottom)
+constexpr int kRsxRemove = 0x0E;         // FFh: remove at the next warm start
+constexpr int kRsxLoaderFlag = 0x18;     // FFh in Digital Research's LOADER only
+constexpr std::uint8_t kBdosPage = Z80ComImage::kBdosEntryAddress >> 8;
+
+std::uint16_t memWordAt(const Z80Machine& machine, std::uint32_t address)
+{
+    return static_cast<std::uint16_t>(mem(machine, address) | (mem(machine, address + 1) << 8));
+}
+
+void setMemWord(Z80Machine& machine, std::uint32_t address, std::uint16_t value)
+{
+    mem(machine, address) = static_cast<std::uint8_t>(value & 0xFF);
+    mem(machine, address + 1) = static_cast<std::uint8_t>(value >> 8);
+}
+
+/// Where a module in the BDOS chain is entered: an RSX at its page + 6, the
+/// BDOS at its trap address.
+std::uint16_t moduleEntry(std::uint8_t page)
+{
+    return page == kBdosPage ? Z80ComImage::kBdosEntryAddress : static_cast<std::uint16_t>((page << 8) | 0x06);
+}
+
+/// Point 0005h (and the SCB's top of TPA) at the module on this page.
+void setBdosChainBottom(Z80Machine& machine, std::uint8_t page)
+{
+    setMemWord(machine, Z80ComImage::kBdosVectorAddress + 1, moduleEntry(page));
+    setScbWord(machine, scb::kTopOfTpa, moduleEntry(page));
+    machine.rsxsLoaded = page != kBdosPage;
+}
+
+/// The program at 0100h starts with a CP/M 3 RSX header.
+bool hasRsxHeader(const Z80Machine& machine)
+{
+    return machine.memory[Z80ComImage::kLoadAddress] == 0xC9 && memWordAt(machine, 0x0110) != 0;
+}
+
+/// Load the RSXs of the program at 0100h and move the program into place.
+/// False if they do not fit, as LOADER's "Cannot load Program".
+bool loadRsxProgram(Z80Machine& machine)
+{
+    const std::uint16_t comSize = memWordAt(machine, 0x0101);
+    // Pages the loaded file takes up, which RSXs must stay above.
+    std::uint32_t fileEnd = 0x0200u + comSize;
+    for (std::uint32_t entry = 0x0110; entry < 0x0200 && memWordAt(machine, entry) != 0; entry += 16) {
+        const std::uint32_t length = memWordAt(machine, entry + 2);
+        fileEnd = std::max(fileEnd, 0x0100u + memWordAt(machine, entry) + length + (length + 7) / 8);
+    }
+
+    for (std::uint32_t entry = 0x0110; entry < 0x0200 && memWordAt(machine, entry) != 0; entry += 16) {
+        const std::uint16_t source = static_cast<std::uint16_t>(0x0100 + memWordAt(machine, entry));
+        const std::uint16_t length = memWordAt(machine, entry + 2);
+        if (length == 0) {
+            continue;
+        }
+        // Directly below the module that 0005h leads to. The CCP is loaded
+        // below the RSXs at the next warm start (enterCommandPrompt).
+        const std::uint8_t top = mem(machine, Z80ComImage::kBdosVectorAddress + 2);
+        const int destPage = top - 1 - ((length - 1) >> 8);
+        if (destPage < 0x0F || static_cast<std::uint32_t>(destPage) * 256 < fileEnd) {
+            return false;
+        }
+        const std::uint16_t dest = static_cast<std::uint16_t>(destPage << 8);
+
+        // Copy and relocate: a set bit in the map marks a byte that holds the
+        // high byte of an address, assembled for 0100h.
+        const std::uint8_t bias = static_cast<std::uint8_t>(destPage - 1);
+        for (std::uint32_t i = 0; i < length; ++i) {
+            std::uint8_t byte = mem(machine, source + i);
+            const std::uint8_t map = mem(machine, source + length + i / 8);
+            if (map & (0x80 >> (i % 8))) {
+                byte = static_cast<std::uint8_t>(byte + bias);
+            }
+            mem(machine, dest + i) = byte;
+        }
+
+        // Link it in front of the module that 0005h leads to.
+        const std::uint8_t next = mem(machine, Z80ComImage::kBdosVectorAddress + 2);
+        for (std::uint32_t i = 0; i < 6; ++i) {   // serial number
+            mem(machine, dest + i) = mem(machine, (next << 8) + i);
+        }
+        mem(machine, dest + kRsxLoaderFlag) = 0;
+        setMemWord(machine, dest + kRsxPrevious, Z80ComImage::kBdosVectorAddress + 2);
+        if (next != kBdosPage) {
+            setMemWord(machine, (next << 8) + kRsxPrevious, static_cast<std::uint16_t>(dest + kRsxNextJump + 2));
+        }
+        mem(machine, dest + kRsxNextJump) = 0xC3;
+        setMemWord(machine, dest + kRsxNextJump + 1, moduleEntry(next));
+        setBdosChainBottom(machine, static_cast<std::uint8_t>(destPage));
+    }
+
+    if (mem(machine, 0x0200) == 0xC9) {
+        scbByte(machine, 0x17) |= 0x02;   // CCP flags: the file holds only RSXs
+    }
+    for (std::uint32_t i = 0; i < comSize; ++i) {   // forwards, as LOADER moves it
+        mem(machine, Z80ComImage::kLoadAddress + i) = mem(machine, 0x0200 + i);
+    }
+    return true;
+}
+
+/// Take RSXs whose remove flag is set out of the BDOS chain, as CP/M 3 does
+/// at each warm start (and for BDOS 59 with DE = 0).
+void removeRsxs(Z80Machine& machine)
+{
+    std::uint8_t page = mem(machine, Z80ComImage::kBdosVectorAddress + 2);
+    for (int guard = 0; guard < 64 && page != kBdosPage && page >= 0x0F; ++guard) {
+        const std::uint16_t base = static_cast<std::uint16_t>(page << 8);
+        if (mem(machine, base + kRsxLoaderFlag) == 0xFF) {
+            break;
+        }
+        const std::uint8_t next = mem(machine, base + kRsxNextJump + 2);
+        if (mem(machine, base + kRsxRemove) == 0xFF) {
+            const std::uint16_t previous = memWordAt(machine, base + kRsxPrevious);
+            setMemWord(machine, previous - 1u, moduleEntry(next));
+            if (next != kBdosPage) {
+                setMemWord(machine, (next << 8) + kRsxPrevious, previous);
+            }
+            if (previous == Z80ComImage::kBdosVectorAddress + 2) {
+                setBdosChainBottom(machine, next);
+            }
+        }
+        page = next;
+    }
+}
+
 /// Load a fresh CCP and make the next RET jump to it, as the BIOS does on a
 /// warm boot. The CCP takes the user number and drive to start with in C.
 /// A command given here is put in the CCP's buffer, which it runs at once
@@ -1131,19 +1286,35 @@ bool driveHasDollarFile(const Z80Machine& machine)
 void enterCommandPrompt(Z80Machine& machine, const std::string& command = {})
 {
     Z80& cpu = *machine.cpu;
-    writeCpmVectors(machine.memory);
-    const auto ccp = machine.memory.begin() + Z80ComImage::kCcpAddress;
+    const std::uint16_t chainBottom = memWordAt(machine, Z80ComImage::kBdosVectorAddress + 1);
+    writeCpmVectors(machine.memory, false);
+    machine.rsxHeaderDone = false;
+    machine.loadCallDone = false;
+    if (machine.rsxsLoaded) {   // RSXs stay linked in front of the BDOS
+        setMemWord(machine, Z80ComImage::kBdosVectorAddress + 1, chainBottom);
+        removeRsxs(machine);
+    }
+    // Directly below the BDOS, or below the lowest RSX: RSXs only see calls
+    // from below them, and in CP/M 3 the CCP runs in the TPA.
+    const int ccpPage = mem(machine, Z80ComImage::kBdosVectorAddress + 2) - (Z80ComImage::kCcpSize >> 8);
+    machine.ccpAddress = static_cast<std::uint16_t>(std::max(ccpPage, 1) << 8);
+    const auto ccp = machine.memory.begin() + machine.ccpAddress;
     std::fill(ccp, ccp + Z80ComImage::kCcpSize, std::uint8_t{0});
-    std::copy(std::begin(kCcpImage), std::end(kCcpImage), ccp);
+    const auto bias = static_cast<std::uint8_t>((machine.ccpAddress - Z80ComImage::kCcpAddress) >> 8);
+    for (std::size_t i = 0; i < sizeof(kCcpImage); ++i) {
+        const bool address = kCcpImage[i] != kCcpImageOnePageLower[i];
+        ccp[static_cast<std::ptrdiff_t>(i)] = static_cast<std::uint8_t>(kCcpImage[i] + (address ? bias : 0));
+    }
     // The CCP compares six serial number bytes with these.
     std::fill_n(machine.memory.begin() + Z80ComImage::kBdosEntryAddress, 6, std::uint8_t{0});
     if (!command.empty()) {
         // comlen at CCP+7, then the text, upper case and ending in a zero as
         // the CCP's own line reader leaves it.
         const std::string text = toUpperAscii(command.substr(0, 127));
-        machine.memory[kCcpBufferAddress + 1] = static_cast<std::uint8_t>(text.size());
-        std::copy(text.begin(), text.end(), machine.memory.begin() + kCcpBufferAddress + 2);
-        machine.memory[kCcpBufferAddress + 2 + text.size()] = 0;
+        const std::uint16_t buffer = machine.ccpAddress + kCcpBufferOffset;
+        machine.memory[buffer + 1] = static_cast<std::uint8_t>(text.size());
+        std::copy(text.begin(), text.end(), machine.memory.begin() + buffer + 2);
+        machine.memory[buffer + 2 + text.size()] = 0;
     }
 
     machine.dmaAddress = Z80ComImage::kDefaultDmaAddress;
@@ -1159,8 +1330,11 @@ void enterCommandPrompt(Z80Machine& machine, const std::string& command = {})
     Z80_C(cpu) = machine.memory[kCurrentDiskAddress];
 
     Z80_SP(cpu) = 0xFFFC;
-    machine.memory[0xFFFC] = Z80ComImage::kCcpAddress & 0xFF;
-    machine.memory[0xFFFD] = Z80ComImage::kCcpAddress >> 8;
+    // The CP/M 3 CCP says it is running in the SCB; ours cannot, so set it
+    // here and clear it when a program starts at 0100h (z80FetchOpcode).
+    scbByte(machine, scb::kCcpFlags2) |= scb::kCcpResident;
+    machine.memory[0xFFFC] = machine.ccpAddress & 0xFF;
+    machine.memory[0xFFFD] = machine.ccpAddress >> 8;
 }
 
 /// A program has ended: back to the prompt if there is one, else end the run.
@@ -1180,7 +1354,8 @@ bool isCcpCall(const Z80Machine& machine)
 {
     const std::uint16_t sp = Z80_SP(*machine.cpu);
     const int caller = mem(machine, sp) | (mem(machine, sp + 1u) << 8);
-    return machine.commandPrompt && caller >= Z80ComImage::kCcpAddress && caller < Z80ComImage::kBdosEntryAddress;
+    return machine.commandPrompt && caller >= machine.ccpAddress
+        && caller < machine.ccpAddress + Z80ComImage::kCcpSize;
 }
 
 void reportSelectError(Z80Machine& machine, std::uint8_t drive)
@@ -1585,9 +1760,16 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
     BdosOutcome outcome;
 
     switch (functionId) {
-    case 0:   // system reset
-        warmBoot(machine, Z80ExitReason::BdosTerminate);
+    case 0: { // system reset: the BIOS warm boot, through its jump table entry
+        constexpr std::uint16_t wbootEntry = Z80ComImage::kBiosAddress + 3;
+        if (memWordAt(machine, wbootEntry + 1) != Z80ComImage::kBiosTrapAddress + 1) {
+            // A program or RSX (SAVE) has hooked the warm boot: return into it.
+            setMemWord(machine, Z80_SP(cpu), wbootEntry);
+        } else {
+            warmBoot(machine, Z80ExitReason::BdosTerminate);
+        }
         break;
+    }
     case 1: { // console input with echo
         const std::optional<std::uint8_t> key = readConsoleKey(machine);
         if (key) {
@@ -1636,13 +1818,13 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
         break;
     }
     case 10:  // read console buffer
-        if (machine.chainOnly && de == kCcpBufferAddress) {
+        if (machine.chainOnly && de == machine.ccpAddress + kCcpBufferOffset) {
             // The chained command has run (or failed): no prompt to return to.
             stopMachine(machine, Z80ExitReason::WarmBoot);
             break;
         }
         bdosReadConsoleBuffer(machine, de);
-        if (machine.commandPrompt && de == kCcpBufferAddress) {
+        if (machine.commandPrompt && de == machine.ccpAddress + kCcpBufferOffset) {
             std::string command;   // EXIT is our addition: CP/M had nowhere to exit to
             for (int i = 0; i < mem(machine, de + 1u); ++i) {
                 command.push_back(static_cast<char>(mem(machine, de + 2u + static_cast<unsigned>(i))));
@@ -1789,8 +1971,31 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
     case 50:  // direct BIOS call: A and HL are the BIOS function's results
         bdosDirectBiosCall(machine, de);
         break;
+    case 59:  // load overlay: only DE = 0 (remove RSXs whose remove flag is set)
+        if (de == 0) {
+            removeRsxs(machine);
+            outcome.result = 0x0000;
+        } else if (machine.inLoadCall) {
+            // The load call made for a program the CCP has already loaded.
+            machine.inLoadCall = false;
+            outcome.result = 0x0000;
+        } else {
+            outcome.result = 0x00FF;
+        }
+        outcome.wordResult = true;
+        break;
+    case 60:  // call RSX: it reaches the BDOS only when no RSX took it
+        outcome.result = 0x00FF;
+        outcome.wordResult = true;
+        break;
     case 99:
         outcome.result = bdosTruncateFile(machine, de);
+        break;
+    case 100: // set directory label: there is no disk directory to keep one in
+        outcome.result = 0xFF;
+        break;
+    case 101: // directory label data: no label, so no date stamps or passwords
+        outcome.result = 0x00;
         break;
     case 102:
         outcome.result = bdosReadFileStamps(machine, de);
@@ -1886,6 +2091,10 @@ void dispatchBdos(Z80Machine& machine)
         detail = text.str();
     }
 
+    if (isCcpCall(machine)) {   // between programs: the next one at 0100h is new
+        machine.rsxHeaderDone = false;
+        machine.loadCallDone = false;
+    }
     BdosOutcome outcome;
     // Exceptions must not unwind through the C Z80 core.
     try {
@@ -2094,6 +2303,36 @@ std::uint8_t z80FetchOpcode(void* context, zuint16 address)
     if (address == Z80ComImage::kBdosEntryAddress && machine->cpu) {
         dispatchBdos(*machine);
         return Z80_RET;
+    }
+
+    // A program starting at 0100h with a CP/M 3 RSX header, whether cpm-run
+    // or the CCP loaded it: load its RSXs, then run it from its new 0100h.
+    if (address == Z80ComImage::kLoadAddress && machine->cpu) {
+        scbByte(*machine, scb::kCcpFlags2) &= static_cast<std::uint8_t>(~scb::kCcpResident);
+        // The CP/M 3 CCP loads each program with BDOS 59, and RSXs such as
+        // SAVE act on it. Ours has loaded it already, so send the RSXs that
+        // call now: BDOS 59 down the chain, returning to 0100h.
+        if (!machine->loadCallDone && machine->rsxsLoaded && machine->commandPrompt) {
+            machine->loadCallDone = true;
+            machine->inLoadCall = true;
+            Z80& cpu = *machine->cpu;
+            Z80_C(cpu) = 59;
+            Z80_DE(cpu) = kDefaultFcb1Address;
+            Z80_SP(cpu) = static_cast<std::uint16_t>(Z80_SP(cpu) - 4);
+            setMemWord(*machine, Z80_SP(cpu), memWordAt(*machine, Z80ComImage::kBdosVectorAddress + 1));
+            setMemWord(*machine, Z80_SP(cpu) + 2u, Z80ComImage::kLoadAddress);
+            return Z80_RET;
+        }
+        if (!machine->rsxHeaderDone && hasRsxHeader(*machine)) {
+            machine->rsxHeaderDone = true;
+            if (!loadRsxProgram(*machine)) {
+                for (const char ch : std::string("\r\nCannot load Program")) {
+                    appendConsoleOutput(*machine, ch);
+                }
+                warmBoot(*machine, Z80ExitReason::WarmBoot);
+                return Z80_RET;   // to the CCP that the warm boot put on the stack
+            }
+        }
     }
 
     // 0000h is not special: its JP leads to the BIOS WBOOT entry, unless the
@@ -2501,8 +2740,9 @@ RunResult runZ80ComProgram(const RunRequest& request,
     // program that ends with RET returns to 0000h (warm boot), as under the CCP.
     Z80_SP(cpu) = 0xFFFE;
     if (request.commandPrompt) {
+        writeCpmVectors(machine.memory);
         enterCommandPrompt(machine);
-        Z80_PC(cpu) = Z80ComImage::kCcpAddress;
+        Z80_PC(cpu) = machine.ccpAddress;
     }
 
     const std::size_t maxInstructions = request.maxInstructions;

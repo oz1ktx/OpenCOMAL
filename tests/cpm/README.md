@@ -6,7 +6,7 @@ They are test fixtures and are not shipped with OpenCOMAL.
 | Path | Origin | License |
 |---|---|---|
 | `cpm22/*.COM`, `cpm22/DUMP.ASM` | Digital Research CP/M 2.2 distribution disk (Xerox 1800 build), `cpm22-b.zip` from http://www.cpm.z80.de/ | DRDOS, Inc. (Bryan Sparks) July 2022 grant to "use, distribute, modify… CP/M and its derivatives". It replaced the 2001 Lineo grant, which was limited to that website. See http://www.cpm.z80.de/license.html |
-| `cpm3/*.COM`, `cpm3/HELP.HLP`, `cpm3/README.ORIG` | Digital Research CP/M 3 utilities with John Elliott's year-2000 fixes, `cpm3bin_unix.zip` from http://www.cpm.z80.de/ (its README is kept as `README.ORIG`) | Same DRDOS, Inc. July 2022 grant as `cpm22/` |
+| `cpm3/*.COM`, `cpm3/HELP.HLP`, `cpm3/README.ORIG` | Digital Research CP/M 3 utilities with John Elliott's year-2000 fixes, `cpm3bin_unix.zip` from http://www.cpm.z80.de/ (its README is kept as `README.ORIG`). Except `GET.COM`, which is from the original CP/M 3.0 disk, `cpm3-b.zip` from the same site: the Y2K build's `GET.COM` carries the SUBMIT RSX, so it ran its input file as commands and deleted it | Same DRDOS, Inc. July 2022 grant as `cpm22/` |
 | `bbcbasic/BBCBASIC.COM` | R.T. Russell, https://github.com/rtrussell/BBCZ80 (`bin/cpm`, built for RunCPM) | zlib, see `bbcbasic/licence.txt` |
 | `zex/ZEXDOC.COM` | Frank Cringle's Z80 instruction exerciser, from https://github.com/anotherlin/z80emu `testfiles/` | GPL-2.0 |
 | `TEST.TXT` | Small CR/LF text file, padded with `^Z`, used as input | — |
@@ -43,15 +43,25 @@ Tested by the `cpm3_utilities` and `cpm3_files` scenarios.
 | `ED.COM` | `ED TEST.TXT` | ✅ edits; uses BDOS 102 for the file's date stamps |
 | `SID.COM` | `SID`, then `D100`, `G0` | ✅ by hand |
 | `DEVICE.COM` | `DEVICE` | ✅ shows no physical devices (the BIOS has an empty device table) |
-| `GET.COM`, `PUT.COM`, `SAVE.COM`, `SUBMIT.COM`, `SET.COM` | | ❌ they carry an RSX (resident system extension) behind a CP/M 3 header, which needs the CP/M 3 loader. They return at once |
+| `SUBMIT.COM` | `SUBMIT JOB` at the prompt | ✅ its RSX feeds the job's lines to the CCP |
+| `PUT.COM` | `PUT CONSOLE OUTPUT TO FILE OUT.TXT` | ✅ later output also goes to the file |
+| `GET.COM` | `GET CONSOLE INPUT FROM FILE CMDS.TXT`, then a program | ✅ the program reads its input from the file |
+| `SAVE.COM` | `A:SAVE`, then a program | ✅ when the program ends, asks for a file name and an address range and saves that memory |
+| `SET.COM` | `SET TEST.TXT [RO]` | ✅ (attributes are not kept on the host). Directory labels report a disk I/O error: there is no directory to keep one in |
+
+GET, PUT, SAVE, SUBMIT and SET carry an RSX (resident system extension) behind a CP/M 3 header; see `libcomal-cpm/README.md`.
+Tested by the `cpm3_rsx` scenario.
+
+| Program | Try it with | Status |
+|---|---|---|
 | `GENCPM.COM`, `COPYSYS.COM`, `GENCOM.COM`, `HEXCOM.COM`, `PATCH.COM`, `DUMP.COM`, `CCP.COM` | | not tried: system building tools, or the CP/M 3 CCP |
 
 Notes:
 - `cpm22/DUMP.ASM` is damaged on the original distribution disk: part of its variable area was overwritten with
   `E5` filler bytes. ASM reports the undefined labels (`U`) exactly as real CP/M would. `HELLO.ASM` is a clean source for the ASM test.
 - CP/M files are whole 128-byte records, so copies of `TEST.TXT` (26 bytes) come out as 128 bytes padded with `^Z`.
-- At the CP/M 2.2 prompt, `DIR`, `TYPE`, `ERA`, `REN`, `SAVE` and `USER` are the CCP's own commands. Type `A:DIR` or `A:TYPE` to run the
-  CP/M 3 programs of that name instead.
+- At the CP/M 2.2 prompt, `DIR`, `TYPE`, `ERA`, `REN`, `SAVE` and `USER` are the CCP's own commands. Type `A:DIR`, `A:TYPE` or `A:SAVE`
+  to run the CP/M 3 programs of that name instead.
 - Drives: A: is the drive folder. B: to P: are subfolders named `B` to `P` inside it, when they exist.
 - None of these programs call the BIOS directly. The BIOS jump table is covered by `test_bios_jump_table` in
   `comal-ide/tests/test_z80_backend_bdos.cpp`. Microsoft BASIC-80 5.21 (not included: proprietary) has been checked by hand, and copies
