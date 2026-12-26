@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -1021,6 +1022,227 @@ handler:
     PASS();
 }
 
+void test_cpm3_console_and_return_code(const std::filesystem::path& dir)
+{
+    TEST(cpm3_console_and_return_code);
+
+    // BDOS 110 changes the BDOS 9 delimiter, 111 prints a block, 112 discards
+    // one, 109 raw mode stops TAB expansion, 108 keeps a return code.
+    const std::string source = R"(
+    ORG $0100
+bdos    equ 5
+    ld de,'#' : ld c,110 : call bdos
+    ld de,str : ld c,9 : call bdos                  ; "A$B"
+    ld de,$FFFF : ld c,110 : call bdos : call putc  ; '#'
+    ld de,ccb : ld c,111 : call bdos                ; "CD"
+    ld de,ccb : ld c,112 : call bdos                ; nothing
+    ld de,4 : ld c,109 : call bdos
+    ld e,9 : ld c,2 : call bdos                     ; raw TAB
+    ld de,$FFFF : ld c,109 : call bdos : ld a,l : add a,'0' : call putc
+    ld de,$1234 : ld c,108 : call bdos
+    ld de,$FFFF : ld c,108 : call bdos
+    ld de,$1234 : or a : sbc hl,de : jr nz,fail
+    ld de,$FF00 : ld c,108 : call bdos              ; failure code for the host
+    ld a,'K' : call putc
+    jp 0
+fail:   ld a,'F' : call putc : jp 0
+putc:   ld e,a : ld c,2 : jp bdos
+str:    db "A$B#"
+ccb:    dw text, 2
+text:   db "CDE"
+)";
+
+    const auto result = runAsm(dir / "cpm3console.asm", source, dir);
+    ASSERT_TRUE(result.ok, "CP/M 3 console test run failed: " + result.errorMessage.toStdString());
+    ASSERT_TRUE(result.z80RuntimeOutput.toStdString() == "A$B#CD\t4K",
+                "unexpected CP/M 3 console output: '" + result.z80RuntimeOutput.toStdString() + "'");
+    ASSERT_TRUE(result.programReturnCode == 0xFF00, "BDOS 108 return code not reported");
+    PASS();
+}
+
+void test_cpm3_multi_sector_truncate_free_space(const std::filesystem::path& dir)
+{
+    TEST(cpm3_multi_sector_truncate_free_space);
+
+    const std::filesystem::path driveDir = dir / "cpm3_drive";
+    std::error_code ec;
+    std::filesystem::remove_all(driveDir, ec);
+    std::filesystem::create_directories(driveDir, ec);
+    ASSERT_TRUE(writeTextFile(driveDir / "DATA.TXT",
+                              std::string(128, 'A') + std::string(128, 'B') + std::string(128, 'C')),
+                "failed to write DATA.TXT");
+
+    const std::string source = R"(
+    ORG $0100
+bdos    equ 5
+    ld de,fcb : ld c,15 : call bdos : or a : jp nz,fail
+    ld e,2 : ld c,44 : call bdos : or a : jp nz,fail
+    ld de,$1000 : ld c,26 : call bdos
+    ld de,fcb : ld c,20 : call bdos : or a : jp nz,fail      ; records 0 and 1
+    ld a,($1000) : call putc : ld a,($1080) : call putc      ; AB
+    ld de,fcb : ld c,20 : call bdos                          ; record 2, then end of file
+    ld (code),a : ld a,h : ld (done),a
+    ld a,(code) : add a,'0' : call putc                      ; 1
+    ld a,(done) : add a,'0' : call putc                      ; 1 record read
+    ld a,($1000) : call putc                                 ; C
+    ld hl,1 : ld (fcb+33),hl : xor a : ld (fcb+35),a
+    ld de,fcb : ld c,33 : call bdos : or a : jp nz,fail      ; random records 1 and 2
+    ld a,($1000) : call putc : ld a,($1080) : call putc      ; BC
+    ld a,(fcb+33) : add a,'0' : call putc                    ; random record unchanged: 1
+    ld de,out : ld c,22 : call bdos : or a : jp nz,fail
+    ld de,out : ld c,21 : call bdos : or a : jp nz,fail      ; two records written
+    ld de,out : ld c,16 : call bdos
+    ld e,0 : ld c,44 : call bdos : inc a : jp nz,fail        ; 0 is not a valid count
+    ld e,1 : ld c,44 : call bdos
+    ld hl,0 : ld (fcb+33),hl
+    ld de,fcb : ld c,99 : call bdos : or a : jp nz,fail      ; keep record 0 only
+    ld hl,5 : ld (fcb+33),hl
+    ld de,fcb : ld c,99 : call bdos : inc a : jp nz,fail     ; past the end
+    ld c,48 : call bdos : or a : jp nz,fail
+    ld e,0 : ld c,46 : call bdos : or a : jp nz,fail
+    ld hl,($1000) : ld de,$FEE0 : or a : sbc hl,de : jp nz,fail   ; (4096-16-2) blocks * 16
+    ld a,($1002) : or a : jp nz,fail
+    ld e,15 : ld c,46 : call bdos : inc a : jp nz,fail       ; no drive P:
+    ld a,'K' : call putc
+    jp 0
+fail:   ld a,'F' : call putc : jp 0
+putc:   ld e,a : ld c,2 : jp bdos
+code:   db 0
+done:   db 0
+fcb:    db 0,"DATA    TXT" : ds 24
+out:    db 0,"OUT     DAT" : ds 24
+)";
+
+    const auto result = runAsm(dir / "cpm3files.asm", source, driveDir);
+    ASSERT_TRUE(result.ok, "CP/M 3 file test run failed: " + result.errorMessage.toStdString());
+    ASSERT_TRUE(result.z80RuntimeOutput.toStdString() == "AB11CBC1K",
+                "unexpected CP/M 3 file output: '" + result.z80RuntimeOutput.toStdString() + "'");
+    ASSERT_TRUE(std::filesystem::file_size(driveDir / "DATA.TXT", ec) == 128, "BDOS 99 did not truncate DATA.TXT");
+    std::ifstream written(driveDir / "OUT.DAT", std::ios::binary);
+    const std::string data((std::istreambuf_iterator<char>(written)), std::istreambuf_iterator<char>());
+    ASSERT_TRUE(data == std::string(128, 'B') + std::string(128, 'C'), "multi-sector write wrote the wrong records");
+    PASS();
+}
+
+void test_cpm3_parse_filename_and_date(const std::filesystem::path& dir)
+{
+    TEST(cpm3_parse_filename_and_date);
+
+    const std::string source = R"(
+    ORG $0100
+bdos    equ 5
+    ld de,pfcb1 : ld c,152 : call bdos
+    ld a,(hl) : call putc                       ; stopped at ','
+    ld a,(fcbp) : add a,'0' : call putc         ; drive B: = 2
+    call name
+    ld a,(fcbp+16) : call putc                  ; password "PW"
+    ld a,(fcbp+26) : add a,'0' : call putc      ; length 2
+    ld de,pfcb2 : ld c,152 : call bdos
+    ld a,h : or l : jp nz,fail                  ; end of text: 0
+    call name
+    ld de,pfcb3 : ld c,152 : call bdos
+    inc hl : ld a,h : or l : jp nz,fail         ; name too long: FFFFh
+    ld de,dat : ld c,105 : call bdos
+    cp $60 : jp nc,fail                         ; seconds in BCD
+    ld hl,(dat) : ld de,17000 : or a : sbc hl,de : jp c,fail   ; after 2024
+    ld a,(dat+2) : cp $24 : jp nc,fail          ; hour in BCD
+    ld a,'K' : call putc
+    jp 0
+name:   ld hl,fcbp+1 : ld b,11
+nm:     ld a,(hl) : push hl : push bc : call putc : pop bc : pop hl : inc hl : djnz nm
+        ret
+fail:   ld a,'F' : call putc : jp 0
+putc:   ld e,a : ld c,2 : jp bdos
+pfcb1:  dw text1, fcbp
+pfcb2:  dw text2, fcbp
+pfcb3:  dw text3, fcbp
+text1:  db " b:foo.tx;pw ,rest",0
+text2:  db "  *.com ",13
+text3:  db "toolongname.x",0
+dat:    ds 4
+fcbp:   ds 36
+)";
+
+    const auto result = runAsm(dir / "cpm3parse.asm", source, dir);
+    ASSERT_TRUE(result.ok, "CP/M 3 parse test run failed: " + result.errorMessage.toStdString());
+    ASSERT_TRUE(result.z80RuntimeOutput.toStdString() == ",2FOO     TX P2????????COMK",
+                "unexpected CP/M 3 parse output: '" + result.z80RuntimeOutput.toStdString() + "'");
+    PASS();
+}
+
+void test_cpm3_chain_to_program(const std::filesystem::path& dir)
+{
+    TEST(cpm3_chain_to_program);
+
+    const std::filesystem::path driveDir = dir / "chain_drive";
+    std::error_code ec;
+    std::filesystem::remove_all(driveDir, ec);
+    std::filesystem::create_directories(driveDir, ec);
+    // SECOND.COM prints 'S' and the first letter of its first argument (FCB1).
+    ASSERT_TRUE(writeComFile(driveDir / "SECOND.COM", {
+                    0x1E, 'S', 0x0E, 0x02, 0xCD, 0x05, 0x00,   // ld e,'S' : ld c,2 : call 5
+                    0x3A, 0x5D, 0x00, 0x5F,                    // ld a,(005Dh) : ld e,a
+                    0x0E, 0x02, 0xCD, 0x05, 0x00,              // ld c,2 : call 5
+                    0xC3, 0x00, 0x00,                          // jp 0
+                }),
+                "failed to write SECOND.COM");
+
+    const std::string source = R"(
+    ORG $0100
+bdos    equ 5
+    ld hl,cmd : ld de,$80 : ld bc,cmdend-cmd : ldir
+    ld e,'1' : ld c,2 : call bdos
+    ld e,0 : ld c,47 : call bdos
+    ld e,'X' : ld c,2 : call bdos               ; not reached
+    jp 0
+cmd:    db "second arg",0
+cmdend:
+)";
+
+    const auto result = runAsm(dir / "cpm3chain.asm", source, driveDir);
+    ASSERT_TRUE(result.ok, "chain test run failed: " + result.errorMessage.toStdString());
+    // The CCP starts a new line before it runs a program.
+    ASSERT_TRUE(result.z80RuntimeOutput.toStdString() == "1\r\nSA",
+                "unexpected chain output: '" + result.z80RuntimeOutput.toStdString() + "'");
+    PASS();
+}
+
+void test_cpm3_bios_entries(const std::filesystem::path& dir)
+{
+    TEST(cpm3_bios_entries);
+
+    // The CP/M 3 BIOS entries, BDOS 50, and a call past the last entry.
+    const std::string source = R"(
+    ORG $0100
+bdos    equ 5
+    ld a,51 : call bios : inc a : jp nz,fail            ; CONOST: ready
+    ld a,60 : call bios : ld a,(hl) : or a : jp nz,fail ; DEVTBL: empty table
+    ld a,66 : call bios : inc hl : ld a,h : or l : jp nz,fail   ; DRVTBL: none
+    xor a : ld b,a : ld c,a : ld a,87 : call bios       ; XMOVE bank 0 to bank 0
+    xor a : ld a,81 : call bios                         ; SELMEM 0
+    ld de,src : ld hl,dst : ld bc,3 : ld a,75 : call bios   ; MOVE
+    ld de,dst+3 : or a : sbc hl,de : jp nz,fail
+    ld de,dst : ld c,9 : call bdos                      ; "XYZ"
+    ld de,pb : ld c,50 : call bdos                      ; BIOS CONOUT '!'
+    ld a,99 : call bios                                 ; slot 33: stops the run
+    ld e,'X' : ld c,2 : call bdos
+    jp 0
+fail:   ld e,'F' : ld c,2 : call bdos : jp 0
+bios:   push hl : ld hl,(1) : ld l,a : ex (sp),hl : ret ; A = offset, HL kept
+src:    db "XYZ"
+dst:    db "...$"
+pb:     db 4, 0 : dw '!', 0, 0
+)";
+
+    const auto result = runAsm(dir / "cpm3bios.asm", source, dir);
+    ASSERT_TRUE(!result.ok, "a call past the BIOS table should stop the run");
+    ASSERT_TRUE(result.errorMessage.contains("BIOS function 33"),
+                "unexpected error: " + result.errorMessage.toStdString());
+    ASSERT_TRUE(result.z80RuntimeOutput.toStdString() == "XYZ!",
+                "unexpected CP/M 3 BIOS output: '" + result.z80RuntimeOutput.toStdString() + "'");
+    PASS();
+}
+
 } // namespace
 
 int main()
@@ -1051,6 +1273,11 @@ int main()
     test_bdos_disk_information(tmpDir);
     test_bios_jump_table(tmpDir);
     test_program_can_intercept_warm_boot(tmpDir);
+    test_cpm3_console_and_return_code(tmpDir);
+    test_cpm3_multi_sector_truncate_free_space(tmpDir);
+    test_cpm3_parse_filename_and_date(tmpDir);
+    test_cpm3_chain_to_program(tmpDir);
+    test_cpm3_bios_entries(tmpDir);
 
     std::cout << "Passed: " << gPassed << " Failed: " << gFailed << "\n";
     return gFailed == 0 ? 0 : 1;

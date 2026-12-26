@@ -102,7 +102,7 @@ struct BdosTraceEvent {
 
 /// One call through the BIOS jump table, reported after it has been handled.
 struct BiosTraceEvent {
-    int function{0};                  ///< Table index: 0 BOOT, 1 WBOOT, 2 CONST, 3 CONIN, 4 CONOUT...
+    int function{0};                  ///< Table index: 0 BOOT, 1 WBOOT, 2 CONST, 3 CONIN, 4 CONOUT... (17-32: CP/M 3)
     std::uint16_t bc{0};
     std::uint16_t callerAddress{0};   ///< Return address on the Z80 stack.
     std::uint8_t a{0};                ///< A on return.
@@ -155,6 +155,8 @@ struct RunResult {
     /// How the program ended, e.g. "warm boot (JP 0000h)", "BDOS 0", "console input ended".
     QString exitDescription;
     std::size_t instructionCount{0};
+    /// Set by the program with CP/M 3 BDOS 108: FF00h-FFFEh means it failed.
+    std::uint16_t programReturnCode{0};
 };
 
 class SjasmplusAssembler final : public IZ80Assembler {

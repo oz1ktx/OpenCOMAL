@@ -48,7 +48,8 @@ void printUsage(std::FILE* out)
         "  -t, --trace        log every BDOS and BIOS call to stderr\n"
         "  -h, --help         show this help\n"
         "\n"
-        "Exit status: 0 when the program ends normally, 1 on an emulation error, 2 on usage errors.\n",
+        "Exit status: 0 when the program ends normally, 1 on an emulation error, 2 on usage errors,\n"
+        "3 when the program reports failure with a CP/M 3 return code (BDOS 108, FF00h-FFFEh).\n",
         out);
 }
 
@@ -67,8 +68,23 @@ const char* bdosName(int fn)
     if (fn >= 0 && fn < static_cast<int>(sizeof(names) / sizeof(names[0]))) {
         return names[fn];
     }
-    if (fn == 45) {
-        return "set error mode (CP/M 3)";
+    switch (fn) {   // CP/M 3
+    case 44: return "set multi-sector count (CP/M 3)";
+    case 45: return "set error mode (CP/M 3)";
+    case 46: return "disk free space (CP/M 3)";
+    case 47: return "chain to program (CP/M 3)";
+    case 48: return "flush buffers (CP/M 3)";
+    case 50: return "direct BIOS call (CP/M 3)";
+    case 99: return "truncate file (CP/M 3)";
+    case 104: return "set date and time (CP/M 3)";
+    case 105: return "get date and time (CP/M 3)";
+    case 108: return "program return code (CP/M 3)";
+    case 109: return "console mode (CP/M 3)";
+    case 110: return "output delimiter (CP/M 3)";
+    case 111: return "print block (CP/M 3)";
+    case 112: return "list block (CP/M 3)";
+    case 152: return "parse filename (CP/M 3)";
+    default: break;
     }
     if (fn == 248) {
         return "uptime ms (RunCPM)";
@@ -81,6 +97,9 @@ const char* biosName(int fn)
     static const char* const names[] = {
         "BOOT", "WBOOT", "CONST", "CONIN", "CONOUT", "LIST", "PUNCH", "READER", "HOME",
         "SELDSK", "SETTRK", "SETSEC", "SETDMA", "READ", "WRITE", "LISTST", "SECTRAN",
+        // CP/M 3
+        "CONOST", "AUXIST", "AUXOST", "DEVTBL", "DEVINI", "DRVTBL", "MULTIO", "FLUSH",
+        "MOVE", "TIME", "SELMEM", "SETBNK", "XMOVE", "USERF", "RESERV1", "RESERV2",
     };
     return fn >= 0 && fn < static_cast<int>(sizeof(names) / sizeof(names[0])) ? names[fn] : "";
 }
@@ -400,5 +419,14 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "cpm-run: ended by %s after %zu instructions\n",
                      result.exitDescription.toLocal8Bit().constData(), result.instructionCount);
     }
-    return result.ok ? 0 : 1;
+    if (!result.ok) {
+        return 1;
+    }
+    if (result.programReturnCode >= 0xFF00 && result.programReturnCode != 0xFFFF) {
+        if (trace) {
+            std::fprintf(stderr, "cpm-run: program return code %04Xh\n", result.programReturnCode);
+        }
+        return 3;
+    }
+    return 0;
 }

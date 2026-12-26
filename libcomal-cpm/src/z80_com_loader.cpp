@@ -18,7 +18,7 @@ void writeCpmVectors(std::array<std::uint8_t, Z80ComImage::kMemorySize>& memory)
     putJump(Z80ComImage::kWarmBootAddress, Z80ComImage::kBiosAddress + 3);   // BIOS WBOOT
     putJump(Z80ComImage::kBdosVectorAddress, Z80ComImage::kBdosEntryAddress);
 
-    for (int function = 0; function < Z80ComImage::kBiosFunctionCount; ++function) {
+    for (int function = 0; function < Z80ComImage::kBiosTableSlots; ++function) {
         putJump(static_cast<std::size_t>(Z80ComImage::kBiosAddress + 3 * function),
                 Z80ComImage::kBiosTrapAddress + function);
         memory[static_cast<std::size_t>(Z80ComImage::kBiosTrapAddress + function)] = 0xC9;   // RET

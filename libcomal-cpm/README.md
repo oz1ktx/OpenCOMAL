@@ -7,7 +7,9 @@ C++20 library for OpenCOMAL's Z80 assembly and CP/M-compatible execution path.
 - **`.COM` image loading** — load binaries at `0100h` with CP/M-style warm-boot and BDOS vectors
 - **Z80 execution** — run `.COM` programs on the vendored `redcode/Z80` core
 - **BDOS** — CP/M 2.2 functions 0–40: console (with line editing), sequential and random file I/O, directory search, make/rename/delete, and disk information (DPB, allocation and login vectors). BDOS is trapped at its real entry address (`F000h`), so programs that redirect the `0005h` vector still work
-- **BIOS** — the CP/M 2.2 jump table at `FA00h` (found through `0001h`): console I/O, `SELDSK` with disk parameters, dummy list/punch/reader devices. Raw sector access returns an error, since drives are host folders
+- **CP/M 3 BDOS** — 44–48, 50, 99, 104/105, 108–112 and 152, for programs that call them without checking the version (BDOS 12 still reports 2.2). Chain (47) loads the CCP with the command in its buffer; without the prompt, the run ends when the CCP would prompt again. Multi-sector counts (44) apply to the sequential and random read/write calls
+- **BIOS** — the jump table at `FA00h` (found through `0001h`): the 17 CP/M 2.2 entries and the 16 CP/M 3 ones. Console I/O, `SELDSK` with disk parameters, dummy list/punch/reader devices, CP/M 3 `MOVE`, empty device and drive tables. Raw sector access returns an error, since drives are host folders. The rest of the table, up to the traps at `FA80h`, also holds JPs, and calling one stops the run with "unsupported BIOS function n"
+- **Bank switching (stubs)** — `SELMEM`, `SETBNK` and `XMOVE` record their bank numbers in `MemoryBanks`, but there is one 64K bank and `bankedByte()` maps every bank to it. That is the place to add banks to give a CP/M 3 program more memory
 - **Drives on host folders** — A: is the drive folder, and B:–P: are its subfolders `B`–`P` when present. File names are matched case-insensitively
 - **Command prompt** — the original CP/M 2.2 CCP, see [`ccp/`](ccp/README.md)
 - **CCP environment** — command tail at `0080h` and default FCBs at `005Ch`/`006Ch`, built from `RunRequest::commandTail`
@@ -27,7 +29,7 @@ C++20 library for OpenCOMAL's Z80 assembly and CP/M-compatible execution path.
 ## Building
 
 ```bash
-cd build && cmake .. && make comal-cpm -j$(nproc)
+cd build && cmake .. && make comal-cpm -j2   # at most 2 jobs on an 8 GB machine
 ```
 
 ## cpm-run
@@ -49,6 +51,7 @@ build/libcomal-cpm/cpm-run -t -i 'PRINT 6*7\r*BYE\r' tests/cpm/bbcbasic/BBCBASIC
   and would otherwise swallow type-ahead.
 - `-t` logs every BIOS and BDOS call to stderr. BDOS lines show the function, DE, caller address, result and, for file calls, the FCB (drive, name, position). Unsupported calls stop the run and are named.
 - `-m N` sets an instruction limit (default: none).
+- Exit status: 0 normal end, 1 emulation error, 2 usage error, 3 when the program set a CP/M 3 failure return code (BDOS 108, `FF00h`–`FFFEh`).
 
 The CTests `cpm_*` run the original CP/M binaries in [`tests/cpm`](../tests/cpm/README.md) through `cpm-run`.
 

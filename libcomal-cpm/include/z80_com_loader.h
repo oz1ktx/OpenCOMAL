@@ -17,12 +17,16 @@ struct Z80ComImage {
     static constexpr std::uint16_t kCcpAddress = 0xE800;   // only used by the command prompt
     static constexpr std::uint16_t kCcpSize = kBdosEntryAddress - kCcpAddress;
 
-    // BIOS jump table: 17 JP instructions on a page boundary, as programs that
-    // replace the low byte of the word at 0001h expect. Each JP leads to its own
-    // one-byte trap address, so programs may also copy the targets out of the table.
+    // BIOS jump table on a page boundary, as programs that replace the low byte
+    // of the word at 0001h expect: the 17 CP/M 2.2 entries, then the 16 added by
+    // CP/M 3. Each JP leads to its own one-byte trap address, so programs may also
+    // copy the targets out of the table. The table is filled with JPs up to the
+    // traps (kBiosTableSlots); a call to a slot past the last function stops the
+    // run with its number instead of running into other code.
     static constexpr std::uint16_t kBiosAddress = 0xFA00;
     static constexpr std::uint16_t kBiosTrapAddress = kBiosAddress + 0x80;
-    static constexpr int kBiosFunctionCount = 17;
+    static constexpr int kBiosFunctionCount = 33;
+    static constexpr int kBiosTableSlots = 0x80 / 3;
 
     std::array<std::uint8_t, kMemorySize> memory{};
     std::uint16_t entryPoint{kLoadAddress};

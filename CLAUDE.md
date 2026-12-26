@@ -48,11 +48,14 @@ bash tests/run_tests.sh                               # COMAL program tests only
 - CP/M memory layout: program loaded at `0100h`, warm boot at `0000h`, `0005h` holds `JP F000h`,
   and BDOS is trapped when the CPU fetches `F000h` (so programs like DDT can redirect `0005h`).
   The command tail is at `0080h` (also the default DMA), and the default FCBs are at `005Ch`/`006Ch` (`RunRequest::commandTail`).
-- BDOS: all CP/M 2.2 functions 0–40 are implemented, plus 45 (CP/M 3, no-op) and 248 (RunCPM ms timer).
-  Results follow CP/M 2.2: A=L, B=H. An unsupported call stops the run with its number.
-- BIOS: the CP/M 2.2 jump table (17 entries) is at `FA00h`, and `0001h` points to its WBOOT entry (`FA03h`). Each entry is a real
+- BDOS: all CP/M 2.2 functions 0–40 are implemented, plus 248 (RunCPM ms timer) and the CP/M 3 functions 44–48, 50, 99,
+  104/105, 108–112 and 152. BDOS 12 still reports 2.2. Results follow CP/M 2.2: A=L, B=H (multi-sector errors put the record
+  count in H). An unsupported call stops the run with its number. Chain (47) refills the CCP's command buffer (`enterCommandPrompt(command)`);
+  without the prompt, `chainOnly` ends the run when the CCP would ask for the next command.
+- BIOS: the jump table is at `FA00h` (17 CP/M 2.2 entries + 16 CP/M 3 entries), and `0001h` points to its WBOOT entry (`FA03h`). Each entry is a real
   `JP` to its own trap address (`FA80h`+n), because some programs (MBASIC) copy the targets. Console calls work, list/punch/reader
-  are dummies, and sector READ/WRITE return an error. `0000h` is not trapped, so programs can install their own warm boot handler.
+  are dummies, and sector READ/WRITE return an error. Slots 33–41 trap too and stop with "unsupported BIOS function". The DPH is at `FAC0h`,
+  after the traps. Bank switching is stubbed (`MemoryBanks`, `bankedByte()`): one 64K bank. `0000h` is not trapped, so programs can install their own warm boot handler.
 - Command prompt: `RunRequest::commandPrompt` runs Digital Research's CCP (`libcomal-cpm/ccp/`, embedded by CMake) at `E800h`. Warm boots
   and BDOS 0 then reload it through `enterCommandPrompt()` instead of ending the run; `EXIT` ends it. A failed drive select from the CCP must
   warm boot, or `ERA C:*.*` would erase the current drive. `CCP.BIN` is built from `CCP.ASM` by `build_ccp.sh`; `cpm_ccp_rebuild` checks they match.

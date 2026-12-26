@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -26,6 +27,7 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace comal::cpm {
@@ -55,6 +57,7 @@ enum class Z80ExitReason {
     WarmBoot,
     BdosTerminate,
     UnsupportedBdos,
+    UnsupportedBios,
     InstructionLimit,
     InputExhausted,
     InternalError,
@@ -93,12 +96,29 @@ private:
     std::function<std::string()> provider_;
 };
 
+/// CP/M 3 banked memory: stubs for now. There is only bank 0, the whole 64K,
+/// so the BIOS bank calls (SELMEM, SETBNK, XMOVE) are remembered but every
+/// bank number reaches the same memory. To give a CP/M 3 program more memory,
+/// add banks here, switch the memory below a common area with SELMEM, and make
+/// bankedByte() look in the bank it is given.
+struct MemoryBanks {
+    static constexpr int kBankCount = 1;
+    std::uint8_t selected{0};     ///< SELMEM: the bank the CPU sees
+    std::uint8_t dmaBank{0};      ///< SETBNK: the bank for the next sector READ/WRITE
+    /// XMOVE: destination and source bank for the next MOVE only.
+    std::optional<std::pair<std::uint8_t, std::uint8_t>> nextMove;
+};
+
 struct Z80Machine {
     std::array<std::uint8_t, Z80ComImage::kMemorySize> memory{};
     Z80* cpu{nullptr};
     Z80ExitReason exitReason{Z80ExitReason::Running};
     std::uint8_t unsupportedBdosFunction{0};
+    int unsupportedBiosFunction{0};
     bool commandPrompt{false};
+    /// Set when a program run without the prompt chains (BDOS 47): the CCP
+    /// runs the chained command, and the run ends when it would prompt again.
+    bool chainOnly{false};
     std::string internalError;
     std::string consoleOutput;
     IConsoleInput* consoleInput{nullptr};
@@ -113,7 +133,20 @@ struct Z80Machine {
     std::vector<std::array<std::uint8_t, 32>> searchResults;   // BDOS 17/18
     std::size_t searchIndex{0};
     std::chrono::steady_clock::time_point startTime{std::chrono::steady_clock::now()};
+    // CP/M 3 BDOS state
+    std::uint8_t multiSectorCount{1};      // BDOS 44
+    std::uint16_t consoleMode{0};          // BDOS 109
+    std::uint8_t outputDelimiter{'$'};     // BDOS 110, used by BDOS 9
+    std::uint16_t programReturnCode{0};    // BDOS 108
+    MemoryBanks banks;
 };
+
+/// A byte in a memory bank. Only bank 0 exists, so this is plain memory for
+/// every bank; it is the one place to change when banks are added.
+std::uint8_t& bankedByte(Z80Machine& machine, std::uint8_t /*bank*/, std::uint16_t address)
+{
+    return machine.memory[address];
+}
 
 void stopMachine(Z80Machine& machine, Z80ExitReason reason)
 {
@@ -155,6 +188,17 @@ void bdosConsoleOut(Z80Machine& machine, std::uint8_t ch)
         return;
     }
     appendConsoleOutput(machine, static_cast<char>(ch));
+}
+
+/// Output from a program (BDOS 2, 9 and 111). In CP/M 3 raw console mode
+/// (BDOS 109, bit 2) TAB is sent as it is.
+void bdosProgramOut(Z80Machine& machine, std::uint8_t ch)
+{
+    if (machine.consoleMode & 0x04) {
+        appendConsoleOutput(machine, static_cast<char>(ch));
+    } else {
+        bdosConsoleOut(machine, ch);
+    }
 }
 
 /// Echo a typed character; control characters other than CR/LF/TAB/BS
@@ -414,8 +458,12 @@ constexpr int kFcbR0 = 33;
 // entry (outside the TPA): 2K blocks, 4096 blocks (8 MB), 1024 directory entries.
 constexpr std::uint16_t kDpbAddress = Z80ComImage::kBdosEntryAddress + 0x10;
 constexpr std::uint16_t kAllocVectorAddress = Z80ComImage::kBdosEntryAddress + 0x100;
-// Disk parameter header and directory buffer handed out by BIOS SELDSK.
-constexpr std::uint16_t kDphAddress = Z80ComImage::kBiosAddress + 0xA0;
+// After the BIOS traps (FA80h-FAA9h): an empty CP/M 3 character device
+// table for BIOS DEVTBL, and the disk parameter header and directory buffer
+// handed out by BIOS SELDSK.
+constexpr std::uint16_t kDeviceTableAddress = Z80ComImage::kBiosAddress + 0xB0;
+constexpr std::uint16_t kDphAddress = Z80ComImage::kBiosAddress + 0xC0;
+static_assert(Z80ComImage::kBiosTrapAddress + Z80ComImage::kBiosTableSlots <= kDeviceTableAddress);
 constexpr std::uint16_t kDirectoryBufferAddress = Z80ComImage::kBiosAddress + 0x100;
 constexpr std::uint32_t kBlockSize = 2048;
 constexpr std::uint32_t kDiskBlocks = 4096;
@@ -932,9 +980,9 @@ std::uint16_t bdosDiskParameterBlock(Z80Machine& machine)
     return kDpbAddress;
 }
 
-/// Allocation bit map (bit set = block used) for a drive, derived from the
-/// host file sizes (BDOS 27 and BIOS SELDSK).
-std::uint16_t bdosAllocationVector(Z80Machine& machine, int drive)
+/// Blocks in use on a drive's 8 MB disk: the directory, plus the host files
+/// rounded up to whole blocks.
+std::uint32_t usedBlocks(const Z80Machine& machine, int drive)
 {
     std::uint32_t used = kDirectoryBlocks;
     if (const auto dir = driveDirectory(machine, drive)) {
@@ -945,7 +993,14 @@ std::uint16_t bdosAllocationVector(Z80Machine& machine, int drive)
             }
         }
     }
-    used = std::min(used, kDiskBlocks);
+    return std::min(used, kDiskBlocks);
+}
+
+/// Allocation bit map (bit set = block used) for a drive, derived from the
+/// host file sizes (BDOS 27 and BIOS SELDSK).
+std::uint16_t bdosAllocationVector(Z80Machine& machine, int drive)
+{
+    const std::uint32_t used = usedBlocks(machine, drive);
     for (std::uint32_t block = 0; block < kDiskBlocks; ++block) {
         std::uint8_t& byte = mem(machine, kAllocVectorAddress + block / 8);
         const std::uint8_t bit = static_cast<std::uint8_t>(0x80u >> (block % 8));
@@ -970,7 +1025,9 @@ bool driveHasDollarFile(const Z80Machine& machine)
 
 /// Load a fresh CCP and make the next RET jump to it, as the BIOS does on a
 /// warm boot. The CCP takes the user number and drive to start with in C.
-void enterCommandPrompt(Z80Machine& machine)
+/// A command given here is put in the CCP's buffer, which it runs at once
+/// instead of prompting (used by BDOS 47, chain to program).
+void enterCommandPrompt(Z80Machine& machine, const std::string& command = {})
 {
     Z80& cpu = *machine.cpu;
     writeCpmVectors(machine.memory);
@@ -979,8 +1036,21 @@ void enterCommandPrompt(Z80Machine& machine)
     std::copy(std::begin(kCcpImage), std::end(kCcpImage), ccp);
     // The CCP compares six serial number bytes with these.
     std::fill_n(machine.memory.begin() + Z80ComImage::kBdosEntryAddress, 6, std::uint8_t{0});
+    if (!command.empty()) {
+        // comlen at CCP+7, then the text, upper case and ending in a zero as
+        // the CCP's own line reader leaves it.
+        const std::string text = toUpperAscii(command.substr(0, 127));
+        machine.memory[kCcpBufferAddress + 1] = static_cast<std::uint8_t>(text.size());
+        std::copy(text.begin(), text.end(), machine.memory.begin() + kCcpBufferAddress + 2);
+        machine.memory[kCcpBufferAddress + 2 + text.size()] = 0;
+    }
 
     machine.dmaAddress = Z80ComImage::kDefaultDmaAddress;
+    // A warm start resets the CP/M 3 settings; the return code is kept, so a
+    // chained program can read it.
+    machine.multiSectorCount = 1;
+    machine.consoleMode = 0;
+    machine.outputDelimiter = '$';
     if (!driveDirectory(machine, machine.memory[kCurrentDiskAddress] & 0x0F)) {
         machine.memory[kCurrentDiskAddress] &= 0xF0;
     }
@@ -994,7 +1064,7 @@ void enterCommandPrompt(Z80Machine& machine)
 /// A program has ended: back to the prompt if there is one, else end the run.
 void warmBoot(Z80Machine& machine, Z80ExitReason reason)
 {
-    if (machine.commandPrompt) {
+    if (machine.commandPrompt && !machine.chainOnly) {
         enterCommandPrompt(machine);
     } else {
         stopMachine(machine, reason);
@@ -1027,6 +1097,9 @@ struct BdosOutcome {
     /// (H = B = 0), 16-bit results to HL (A = L, B = H), as in CP/M 2.2.
     std::optional<std::uint16_t> result;
     bool wordResult{false};
+    /// H (and B) for an 8-bit result: the records transferred before an
+    /// error in a CP/M 3 multi-sector read or write.
+    std::uint8_t high{0};
     bool supported{true};
 };
 
@@ -1100,6 +1173,232 @@ void bdosReadConsoleBuffer(Z80Machine& machine, std::uint16_t bufAddr)
     }
 }
 
+// ── CP/M 3 BDOS functions ──
+
+void dispatchBios(Z80Machine& machine, int function);
+
+std::uint16_t memWord(const Z80Machine& machine, std::uint32_t address)
+{
+    return static_cast<std::uint16_t>(mem(machine, address) | (mem(machine, address + 1) << 8));
+}
+
+/// Read or write the multi-sector count (BDOS 44) of consecutive records,
+/// to and from consecutive 128-byte DMA buffers. On an error, H holds the
+/// records transferred. A random record number is left as it was, as in CP/M 3.
+BdosOutcome transferRecords(Z80Machine& machine, std::uint16_t fcbAddr, bool random,
+                            std::uint8_t (*transfer)(Z80Machine&, std::uint16_t))
+{
+    const std::uint16_t dma = machine.dmaAddress;
+    const std::uint32_t randomRecord = fcbRandomRecord(machine, fcbAddr);
+    std::uint8_t code = 0;
+    std::uint8_t done = 0;
+    for (; done < machine.multiSectorCount; ++done) {
+        machine.dmaAddress = static_cast<std::uint16_t>(dma + done * kRecordSize);
+        if (random) {
+            setFcbRandomRecord(machine, fcbAddr, randomRecord + done);
+        }
+        code = transfer(machine, fcbAddr);
+        if (code != 0) {
+            break;
+        }
+    }
+    machine.dmaAddress = dma;
+    if (random) {
+        setFcbRandomRecord(machine, fcbAddr, randomRecord);
+    }
+    BdosOutcome outcome;
+    outcome.result = code;
+    outcome.high = code != 0 ? done : 0;
+    return outcome;
+}
+
+/// BDOS 46: free space on drive E as a 3-byte record count at the DMA
+/// address, on the same 8 MB disk that the allocation vector describes.
+std::uint8_t bdosDiskFreeSpace(Z80Machine& machine, std::uint8_t drive)
+{
+    if (!driveDirectory(machine, drive)) {
+        return 0xFF;
+    }
+    const std::uint32_t records = (kDiskBlocks - usedBlocks(machine, drive)) * (kBlockSize / kRecordSize);
+    mem(machine, machine.dmaAddress) = static_cast<std::uint8_t>(records & 0xFF);
+    mem(machine, machine.dmaAddress + 1) = static_cast<std::uint8_t>((records >> 8) & 0xFF);
+    mem(machine, machine.dmaAddress + 2) = static_cast<std::uint8_t>((records >> 16) & 0xFF);
+    return 0x00;
+}
+
+/// BDOS 47: run the command line at the DMA address (ending in a zero) after
+/// this program, through the CCP. E = FFh keeps this program's drive and user
+/// number for the chained program.
+void bdosChain(Z80Machine& machine, std::uint8_t e)
+{
+    std::string command;
+    for (std::uint32_t i = 0; i < kRecordSize; ++i) {
+        const std::uint8_t ch = mem(machine, machine.dmaAddress + i);
+        if (ch == 0) {
+            break;
+        }
+        command.push_back(static_cast<char>(ch));
+    }
+    if (e == 0xFF) {
+        machine.memory[kCurrentDiskAddress] =
+            static_cast<std::uint8_t>((machine.currentUser << 4) | (machine.currentDrive & 0x0F));
+    }
+    if (!machine.commandPrompt) {
+        machine.commandPrompt = true;   // the CCP needs this to handle its errors
+        machine.chainOnly = true;
+    }
+    enterCommandPrompt(machine, command);
+}
+
+/// BDOS 50: call BIOS function n through a parameter block at DE:
+/// n, A, BC, DE, HL. A and HL come back as the BIOS function leaves them.
+void bdosDirectBiosCall(Z80Machine& machine, std::uint16_t pb)
+{
+    Z80& cpu = *machine.cpu;
+    Z80_A(cpu) = mem(machine, pb + 1);
+    Z80_BC(cpu) = memWord(machine, pb + 2);
+    Z80_DE(cpu) = memWord(machine, pb + 4);
+    Z80_HL(cpu) = memWord(machine, pb + 6);
+    dispatchBios(machine, mem(machine, pb));
+}
+
+/// BDOS 99: cut the file named in the FCB after its random record.
+std::uint8_t bdosTruncateFile(Z80Machine& machine, std::uint16_t fcbAddr)
+{
+    const std::optional<std::filesystem::path> path = fcbHostFile(machine, fcbAddr);
+    if (!path) {
+        return 0xFF;
+    }
+    const std::uint32_t lastRecord = fcbRandomRecord(machine, fcbAddr);
+    if (lastRecord >= fileRecordCount(*path)) {
+        return 0xFF;   // past the end of the file
+    }
+    std::error_code ec;
+    std::filesystem::resize_file(*path, (static_cast<std::uintmax_t>(lastRecord) + 1) * kRecordSize, ec);
+    return ec ? 0xFF : 0x00;
+}
+
+std::uint8_t toBcd(int value)
+{
+    return static_cast<std::uint8_t>(((value / 10) << 4) | (value % 10));
+}
+
+/// BDOS 105: the host's local time at DE as CP/M 3 keeps it: days since
+/// 31 December 1977 (day 1 is 1 January 1978), hour and minute in BCD.
+/// Returns the seconds in BCD.
+std::uint8_t bdosGetDateTime(Z80Machine& machine, std::uint16_t addr)
+{
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+    localtime_r(&now, &local);
+    using namespace std::chrono;
+    const sys_days today = year{local.tm_year + 1900} / month{static_cast<unsigned>(local.tm_mon + 1)}
+                         / day{static_cast<unsigned>(local.tm_mday)};
+    const auto days = (today - sys_days{year{1978} / January / 1}).count() + 1;
+    mem(machine, addr) = static_cast<std::uint8_t>(days & 0xFF);
+    mem(machine, addr + 1) = static_cast<std::uint8_t>((days >> 8) & 0xFF);
+    mem(machine, addr + 2) = toBcd(local.tm_hour);
+    mem(machine, addr + 3) = toBcd(local.tm_min);
+    return toBcd(std::min(local.tm_sec, 59));
+}
+
+/// BDOS 152: parse "d:name.typ;password" from the text whose address is at
+/// DE into the FCB whose address is at DE+2. Returns 0 when the text ends
+/// after the name (zero or CR), FFFFh for an invalid name, or else the
+/// address of the delimiter that ended it.
+std::uint16_t bdosParseFilename(Z80Machine& machine, std::uint16_t pfcb)
+{
+    std::uint16_t p = memWord(machine, pfcb);
+    const std::uint16_t fcb = memWord(machine, pfcb + 2);
+    const auto at = [&] { return mem(machine, p); };
+    const auto isEnd = [](std::uint8_t ch) { return ch == 0 || ch == '\r'; };
+    const auto isDelimiter = [&](std::uint8_t ch) {
+        return isEnd(ch) || ch == ' ' || ch == '\t' || std::strchr(";=<>.:,|[]/", ch) != nullptr;
+    };
+    const auto skipBlanks = [&] {
+        while (at() == ' ' || at() == '\t') {
+            ++p;
+        }
+    };
+
+    mem(machine, fcb) = 0;
+    for (std::uint32_t i = 1; i <= 11; ++i) {
+        mem(machine, fcb + i) = ' ';
+    }
+    for (std::uint32_t i = 12; i < 16; ++i) {
+        mem(machine, fcb + i) = 0;
+    }
+    for (std::uint32_t i = 16; i < 24; ++i) {
+        mem(machine, fcb + i) = ' ';
+    }
+    mem(machine, fcb + 24) = 0;
+    mem(machine, fcb + 25) = 0;
+    mem(machine, fcb + 26) = 0;   // password length
+
+    // Copy one field; '*' fills the rest of it with '?'. False if it is too long.
+    const auto field = [&](std::uint32_t offset, std::uint32_t width, bool wildcards) {
+        std::uint32_t n = 0;
+        bool filled = false;
+        while (!isDelimiter(at())) {
+            const std::uint8_t ch = at();
+            if (ch < 0x20 || ch >= 0x7F || (!wildcards && (ch == '*' || ch == '?'))) {
+                return false;
+            }
+            if (ch == '*') {
+                for (; n < width; ++n) {
+                    mem(machine, fcb + offset + n) = '?';
+                }
+                filled = true;
+            } else if (filled) {
+                // characters after '*' change nothing
+            } else if (n < width) {
+                mem(machine, fcb + offset + n++) = static_cast<std::uint8_t>(std::toupper(ch));
+            } else {
+                return false;
+            }
+            ++p;
+        }
+        return true;
+    };
+
+    skipBlanks();
+    if (isEnd(at())) {
+        return 0;
+    }
+    const std::uint16_t nameStart = p;
+    if (!field(1, 8, true)) {
+        return 0xFFFF;
+    }
+    if (at() == ':') {   // the name was a drive letter
+        const std::uint8_t letter = static_cast<std::uint8_t>(std::toupper(mem(machine, nameStart)));
+        if (p != nameStart + 1 || letter < 'A' || letter > 'P') {
+            return 0xFFFF;
+        }
+        mem(machine, fcb) = static_cast<std::uint8_t>(letter - 'A' + 1);
+        mem(machine, fcb + 1) = ' ';
+        ++p;
+        if (!field(1, 8, true) || at() == ':') {
+            return 0xFFFF;
+        }
+    }
+    if (at() == '.') {
+        ++p;
+        if (!field(9, 3, true) || at() == ':' || at() == '.') {
+            return 0xFFFF;
+        }
+    }
+    if (at() == ';') {
+        ++p;
+        const std::uint16_t passwordStart = p;
+        if (!field(16, 8, false) || at() == ':' || at() == '.' || at() == ';') {
+            return 0xFFFF;
+        }
+        mem(machine, fcb + 26) = static_cast<std::uint8_t>(p - passwordStart);
+    }
+    skipBlanks();
+    return isEnd(at()) ? 0 : p;
+}
+
 BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
 {
     Z80& cpu = *machine.cpu;
@@ -1120,7 +1419,7 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
         break;
     }
     case 2:   // console output
-        bdosConsoleOut(machine, e);
+        bdosProgramOut(machine, e);
         break;
     case 3:   // reader input: no reader attached, report end of file
         outcome.result = 0x1A;
@@ -1150,15 +1449,20 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
     case 8:   // set IOBYTE
         machine.memory[0x0003] = e;
         break;
-    case 9: { // print string terminated by '$'
+    case 9: { // print string ending in '$' (or the delimiter set with BDOS 110)
         std::uint16_t addr = de;
-        for (std::size_t i = 0; i < Z80ComImage::kMemorySize && machine.memory[addr] != '$'; ++i) {
-            bdosConsoleOut(machine, machine.memory[addr]);
+        for (std::size_t i = 0; i < Z80ComImage::kMemorySize && machine.memory[addr] != machine.outputDelimiter; ++i) {
+            bdosProgramOut(machine, machine.memory[addr]);
             addr = static_cast<std::uint16_t>(addr + 1);
         }
         break;
     }
     case 10:  // read console buffer
+        if (machine.chainOnly && de == kCcpBufferAddress) {
+            // The chained command has run (or failed): no prompt to return to.
+            stopMachine(machine, Z80ExitReason::WarmBoot);
+            break;
+        }
         bdosReadConsoleBuffer(machine, de);
         if (machine.commandPrompt && de == kCcpBufferAddress) {
             std::string command;   // EXIT is our addition: CP/M had nowhere to exit to
@@ -1209,10 +1513,10 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
         outcome.result = bdosDeleteFile(machine, de);
         break;
     case 20:
-        outcome.result = bdosReadSequential(machine, de);
+        outcome = transferRecords(machine, de, false, bdosReadSequential);
         break;
     case 21:
-        outcome.result = bdosWriteSequential(machine, de);
+        outcome = transferRecords(machine, de, false, bdosWriteSequential);
         break;
     case 22:
         outcome.result = bdosMakeFile(machine, de);
@@ -1256,11 +1560,11 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
         }
         break;
     case 33:
-        outcome.result = bdosReadRandom(machine, de);
+        outcome = transferRecords(machine, de, true, bdosReadRandom);
         break;
     case 34:
     case 40:  // write random with zero fill: the host fills gaps with zeros anyway
-        outcome.result = bdosWriteRandom(machine, de);
+        outcome = transferRecords(machine, de, true, bdosWriteRandom);
         break;
     case 35:
         outcome.result = bdosComputeFileSize(machine, de);
@@ -1271,7 +1575,74 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
     case 37:  // reset drive
         outcome.result = 0x00;
         break;
-    case 45:  // CP/M 3 "set BDOS error mode": errors are always returned, nothing to do
+    // ── CP/M 3 functions. BDOS 12 still reports 2.2: these are for programs
+    // that call them without checking the version.
+    case 44:  // set multi-sector count: 1 to 128 records per read or write
+        if (e >= 1 && e <= 128) {
+            machine.multiSectorCount = e;
+            outcome.result = 0x00;
+        } else {
+            outcome.result = 0xFF;
+        }
+        break;
+    case 45:  // set BDOS error mode: errors are always returned, nothing to do
+        break;
+    case 46:
+        outcome.result = bdosDiskFreeSpace(machine, e);
+        break;
+    case 47:
+        bdosChain(machine, e);
+        break;
+    case 48:  // flush buffers: host writes are already done
+        outcome.result = 0x00;
+        break;
+    case 50:  // direct BIOS call: A and HL are the BIOS function's results
+        bdosDirectBiosCall(machine, de);
+        break;
+    case 99:
+        outcome.result = bdosTruncateFile(machine, de);
+        break;
+    case 104: // set date and time: the host clock is left alone
+        break;
+    case 105:
+        outcome.result = bdosGetDateTime(machine, de);
+        break;
+    case 108: // get (DE = FFFFh) or set the program return code
+        if (de == 0xFFFF) {
+            outcome.result = machine.programReturnCode;
+            outcome.wordResult = true;
+        } else {
+            machine.programReturnCode = de;
+        }
+        break;
+    case 109: // get (DE = FFFFh) or set the console mode; only bit 2 (raw output) has an effect
+        if (de == 0xFFFF) {
+            outcome.result = machine.consoleMode;
+            outcome.wordResult = true;
+        } else {
+            machine.consoleMode = de;
+        }
+        break;
+    case 110: // get (DE = FFFFh) or set the BDOS 9 string delimiter
+        if (de == 0xFFFF) {
+            outcome.result = machine.outputDelimiter;
+        } else {
+            machine.outputDelimiter = e;
+        }
+        break;
+    case 111: { // print block: DE points to the address and length of the text
+        const std::uint16_t addr = memWord(machine, de);
+        const std::uint16_t length = memWord(machine, de + 2);
+        for (std::uint32_t i = 0; i < length; ++i) {
+            bdosProgramOut(machine, mem(machine, addr + i));
+        }
+        break;
+    }
+    case 112: // list block: no printer attached
+        break;
+    case 152:
+        outcome.result = bdosParseFilename(machine, de);
+        outcome.wordResult = true;
         break;
     case 248: { // RunCPM extension: milliseconds since start, HL = low word, DE = high word
         const auto elapsed = std::chrono::steady_clock::now() - machine.startTime;
@@ -1306,7 +1677,7 @@ void dispatchBdos(Z80Machine& machine)
     // Describe the FCB before the call changes it (trace only).
     std::string detail;
     const bool usesFcb = (functionId >= 15 && functionId <= 23) || functionId == 30
-                      || (functionId >= 33 && functionId <= 36) || functionId == 40;
+                      || (functionId >= 33 && functionId <= 36) || functionId == 40 || functionId == 99;
     if (machine.bdosTrace && usesFcb) {
         const std::uint8_t dr = mem(machine, de);
         std::ostringstream text;
@@ -1342,8 +1713,8 @@ void dispatchBdos(Z80Machine& machine)
         } else {
             Z80_A(cpu) = static_cast<std::uint8_t>(value & 0xFFu);
             Z80_L(cpu) = Z80_A(cpu);
-            Z80_H(cpu) = 0;
-            Z80_B(cpu) = 0;
+            Z80_H(cpu) = outcome.high;
+            Z80_B(cpu) = outcome.high;
         }
     }
 
@@ -1374,9 +1745,28 @@ std::uint16_t biosSelectDisk(Z80Machine& machine, std::uint8_t drive)
     return kDphAddress;
 }
 
-/// The CP/M 2.2 BIOS functions, by jump table index. Console, list, punch
-/// and reader work; raw sector access reports an error, because the drives
-/// are host folders and have no sectors.
+/// BIOS MOVE (CP/M 3): copy BC bytes from DE to HL, forwards like LDIR,
+/// between the banks set by XMOVE if it was called just before. HL and DE
+/// return pointing past the bytes moved.
+void biosMove(Z80Machine& machine)
+{
+    Z80& cpu = *machine.cpu;
+    const auto [destinationBank, sourceBank] =
+        machine.banks.nextMove.value_or(std::pair{machine.banks.selected, machine.banks.selected});
+    machine.banks.nextMove.reset();
+    std::uint16_t source = Z80_DE(cpu);
+    std::uint16_t destination = Z80_HL(cpu);
+    for (std::uint32_t n = Z80_BC(cpu); n > 0; --n) {
+        bankedByte(machine, destinationBank, destination++) = bankedByte(machine, sourceBank, source++);
+    }
+    Z80_DE(cpu) = source;
+    Z80_HL(cpu) = destination;
+    Z80_BC(cpu) = 0;
+}
+
+/// The BIOS functions, by jump table index: 0-16 from CP/M 2.2, 17-32 from
+/// CP/M 3. Console, list, punch and reader work; raw sector access reports
+/// an error, because the drives are host folders and have no sectors.
 void handleBios(Z80Machine& machine, int function)
 {
     Z80& cpu = *machine.cpu;
@@ -1422,6 +1812,50 @@ void handleBios(Z80Machine& machine, int function)
     case 16:  // SECTRAN: no translation
         Z80_HL(cpu) = Z80_BC(cpu);
         break;
+    case 17:  // CONOST: the console is always ready
+        Z80_A(cpu) = 0xFF;
+        break;
+    case 18:  // AUXIST: no auxiliary input
+        Z80_A(cpu) = 0x00;
+        break;
+    case 19:  // AUXOST: auxiliary output is always ready, and discarded
+        Z80_A(cpu) = 0xFF;
+        break;
+    case 20:  // DEVTBL: an empty character device table
+        mem(machine, kDeviceTableAddress) = 0;
+        Z80_HL(cpu) = kDeviceTableAddress;
+        break;
+    case 21:  // DEVINI: no devices to set up
+        break;
+    case 22:  // DRVTBL: no drive table, as the drives have no sectors
+        Z80_HL(cpu) = 0xFFFF;
+        break;
+    case 23:  // MULTIO: sector counts do not matter, READ and WRITE always fail
+        break;
+    case 24:  // FLUSH: nothing is buffered
+        Z80_A(cpu) = 0x00;
+        break;
+    case 25:  // MOVE
+        biosMove(machine);
+        break;
+    case 26:  // TIME: BDOS 105 reads the host clock itself
+        break;
+    // Bank switching: stubs that remember the bank numbers (see MemoryBanks).
+    case 27:  // SELMEM: A = bank
+        if (Z80_A(cpu) < MemoryBanks::kBankCount) {
+            machine.banks.selected = Z80_A(cpu);
+        }
+        break;
+    case 28:  // SETBNK: A = bank for the next sector READ/WRITE
+        machine.banks.dmaBank = Z80_A(cpu);
+        break;
+    case 29:  // XMOVE: B = destination bank, C = source bank for the next MOVE
+        machine.banks.nextMove = std::pair{Z80_B(cpu), c};
+        break;
+    case 30:  // USERF: no machine-specific functions
+    case 31:  // reserved
+    case 32:  // reserved
+        break;
     }
 }
 
@@ -1432,6 +1866,12 @@ void dispatchBios(Z80Machine& machine, int function)
     const std::uint16_t bc = Z80_BC(cpu);
     const std::uint16_t sp = Z80_SP(cpu);
     const auto caller = static_cast<std::uint16_t>(mem(machine, sp) | (mem(machine, sp + 1u) << 8));
+
+    if (function >= Z80ComImage::kBiosFunctionCount) {
+        machine.unsupportedBiosFunction = function;
+        stopMachine(machine, Z80ExitReason::UnsupportedBios);
+        return;
+    }
 
     // Exceptions must not unwind through the C Z80 core.
     try {
@@ -1463,7 +1903,7 @@ std::uint8_t z80FetchOpcode(void* context, zuint16 address)
     // 0000h is not special: its JP leads to the BIOS WBOOT entry, unless the
     // program has put its own warm boot handler there.
     if (address >= Z80ComImage::kBiosTrapAddress
-        && address < Z80ComImage::kBiosTrapAddress + Z80ComImage::kBiosFunctionCount && machine->cpu) {
+        && address < Z80ComImage::kBiosTrapAddress + Z80ComImage::kBiosTableSlots && machine->cpu) {
         dispatchBios(*machine, address - Z80ComImage::kBiosTrapAddress);
         return Z80_RET;
     }
@@ -1785,6 +2225,8 @@ QString describeExit(const Z80Machine& machine)
         return QStringLiteral("BDOS function 0");
     case Z80ExitReason::UnsupportedBdos:
         return QStringLiteral("unsupported BDOS function %1").arg(machine.unsupportedBdosFunction);
+    case Z80ExitReason::UnsupportedBios:
+        return QStringLiteral("unsupported BIOS function %1").arg(machine.unsupportedBiosFunction);
     case Z80ExitReason::InstructionLimit:
         return QStringLiteral("instruction limit");
     case Z80ExitReason::InputExhausted:
@@ -1900,6 +2342,7 @@ RunResult runZ80ComProgram(const RunRequest& request,
     }
     result.exitDescription = describeExit(machine);
     result.instructionCount = instructionCount;
+    result.programReturnCode = machine.programReturnCode;
     if (!machine.consoleOutput.empty() && !request.consoleOutputSink) {
         result.z80RuntimeOutput = QString::fromStdString(machine.consoleOutput);
     }
@@ -1910,6 +2353,12 @@ RunResult runZ80ComProgram(const RunRequest& request,
         result.finished = false;
         result.errorMessage = QStringLiteral("Unsupported BDOS function %1 requested via CALL 0005h.")
                                   .arg(machine.unsupportedBdosFunction);
+        break;
+    case Z80ExitReason::UnsupportedBios:
+        result.ok = false;
+        result.finished = false;
+        result.errorMessage = QStringLiteral("Unsupported BIOS function %1 called through the jump table.")
+                                  .arg(machine.unsupportedBiosFunction);
         break;
     case Z80ExitReason::InstructionLimit:
         result.ok = false;
