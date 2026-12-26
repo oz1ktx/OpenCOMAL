@@ -8,6 +8,7 @@ class QFontComboBox;
 class QSpinBox;
 class QPushButton;
 class QLineEdit;
+class QCheckBox;
 
 // Settings dialog for configuring editor/output fonts and sizes.
 // Uses QSettings with XDG_CONFIG_HOME support.
@@ -52,6 +53,7 @@ private:
     // CP/M drive mapping
     QLineEdit     *cpmDrivePathEdit_;
     QPushButton   *browseCpmDrivePathButton_;
+    QCheckBox     *cpm3CheckBox_;
 
     // Buttons
     QPushButton *okButton_;

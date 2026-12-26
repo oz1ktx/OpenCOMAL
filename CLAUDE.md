@@ -49,7 +49,7 @@ bash tests/run_tests.sh                               # COMAL program tests only
   and BDOS is trapped when the CPU fetches `F000h` (so programs like DDT can redirect `0005h`).
   The command tail is at `0080h` (also the default DMA), and the default FCBs are at `005Ch`/`006Ch` (`RunRequest::commandTail`).
 - BDOS: all CP/M 2.2 functions 0–40 are implemented, plus 248 (RunCPM ms timer) and the CP/M 3 functions 44–50, 99, 102,
-  104/105, 108–112 and 152. BDOS 12 reports 2.2, or 3.1 with `RunRequest::cpmVersion = 0x31` (`cpm-run -3`); DRI's CP/M 3 utilities in
+  104/105, 108–112 and 152. BDOS 12 reports 2.2, or 3.1 with `RunRequest::cpmVersion = 0x31` (`cpm-run -3`, IDE setting `CpmDrive/ReportCpm3`); DRI's CP/M 3 utilities in
   `tests/cpm/cpm3/` then run. The CP/M 3 SCB is real memory at `F080h` (programs read it directly): the CP/M 3 settings live only there, and
   `syncScb()` copies DMA/drive/user/column/clock in after each call. Programs with an RSX header (first byte C9h) are not supported yet. Results follow CP/M 2.2: A=L, B=H (multi-sector errors put the record
   count in H). An unsupported call stops the run with its number. Chain (47) refills the CCP's command buffer (`enterCommandPrompt(command)`);

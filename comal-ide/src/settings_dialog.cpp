@@ -13,6 +13,7 @@
 #include <QSpinBox>
 #include <QPushButton>
 #include <QLineEdit>
+#include <QCheckBox>
 #include <QFileDialog>
 #include <QStandardPaths>
 #include <QSettings>
@@ -22,6 +23,7 @@ namespace {
 constexpr const char *kDefaultFontFamily = "Monospace";
 constexpr int kDefaultFontSize = 11;
 constexpr const char *kCpmDrivePathKey = "CpmDrive/HostPath";
+constexpr const char *kCpm3Key = "CpmDrive/ReportCpm3";
 constexpr const char *kColorSchemeKey = "OutputPanel/ColorScheme";
 
 void selectColorScheme(QComboBox *combo, const QString &name)
@@ -115,6 +117,11 @@ void SettingsDialog::createWidgets()
     cpmHint->setWordWrap(true);
     cpmLayout->addWidget(cpmHint, 1, 0, 1, 3);
 
+    cpm3CheckBox_ = new QCheckBox(tr("Report CP/M 3.1 instead of 2.2"), this);
+    cpm3CheckBox_->setToolTip(
+        tr("Programs written for CP/M 3 check the version and refuse to run on CP/M 2.2."));
+    cpmLayout->addWidget(cpm3CheckBox_, 2, 0, 1, 3);
+
     mainLayout->addWidget(cpmGroup);
 
     // ── Buttons ──────────────────────────────────────────────────────
@@ -167,6 +174,7 @@ void SettingsDialog::loadSettings()
     selectColorScheme(colorSchemeCombo_, settings.value(kColorSchemeKey).toString());
 
     cpmDrivePathEdit_->setText(settings.value(kCpmDrivePathKey, QString()).toString());
+    cpm3CheckBox_->setChecked(settings.value(kCpm3Key, false).toBool());
 }
 
 void SettingsDialog::saveSettings()
@@ -182,6 +190,7 @@ void SettingsDialog::saveSettings()
     settings.setValue("OutputFont/Size", outputFontSizeSpinBox_->value());
     settings.setValue(kColorSchemeKey, colorSchemeCombo_->currentText());
     settings.setValue(kCpmDrivePathKey, cpmDrivePathEdit_->text().trimmed());
+    settings.setValue(kCpm3Key, cpm3CheckBox_->isChecked());
 
     settings.sync();
 }
@@ -214,6 +223,7 @@ void SettingsDialog::onResetDefaultsClicked()
     outputFontSizeSpinBox_->setValue(kDefaultFontSize);
     selectColorScheme(colorSchemeCombo_, DirectCommandPanel::defaultColorScheme());
     cpmDrivePathEdit_->clear();
+    cpm3CheckBox_->setChecked(false);
 
     // Apply immediately so users can preview defaults without closing the dialog.
     onApply();

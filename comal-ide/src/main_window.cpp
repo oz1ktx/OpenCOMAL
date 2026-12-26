@@ -689,6 +689,7 @@ void MainWindow::onRun()
     worker_->setLanguage(codeEditor_->currentLanguage());
     worker_->setProgramPath(codeEditor_->currentFilePath());
     worker_->setCpmDrivePath(currentCpmDrivePath());
+    worker_->setCpm3(reportCpm3());
     worker_->setSource(source);
     {
         auto bps = codeEditor_->breakpointsForCurrentFile();
@@ -720,12 +721,14 @@ void MainWindow::onCpmPrompt()
         return;
 
     lastActionWasDirectCommand_ = false;
-    directCommand_->appendOutput(tr("\n--- CP/M, drive A: is %1 (EXIT to leave) ---\n").arg(drive));
+    directCommand_->appendOutput(tr("\n--- CP/M%1, drive A: is %2 (EXIT to leave) ---\n")
+                                     .arg(reportCpm3() ? tr(" (reports version 3.1)") : QString(), drive));
     delete worker_;
     worker_ = new RunWorker(this);
     worker_->setLanguage(LanguageId::Z80Assembly);
     worker_->setSource(QString());
     worker_->setCpmDrivePath(drive);
+    worker_->setCpm3(reportCpm3());
     worker_->setCpmPrompt(true);
     connectRunWorker();
 
@@ -839,6 +842,7 @@ void MainWindow::onDirectCommand(const QString &command)
     debug_->clearZ80State();
     worker_->setProgramPath(codeEditor_->currentFilePath());
     worker_->setCpmDrivePath(currentCpmDrivePath());
+    worker_->setCpm3(reportCpm3());
     worker_->setDirectCommand(command);
     stateLabel_->setText(tr("Running"));
     updateRunActionVisual(true);
@@ -911,6 +915,7 @@ void MainWindow::startSingleStepRun(const QString &title)
     worker_->setLanguage(codeEditor_->currentLanguage());
     worker_->setProgramPath(codeEditor_->currentFilePath());
     worker_->setCpmDrivePath(currentCpmDrivePath());
+    worker_->setCpm3(reportCpm3());
     worker_->setSource(source);
     {
         auto bps = codeEditor_->breakpointsForCurrentFile();
@@ -1100,6 +1105,12 @@ QString MainWindow::currentCpmDrivePath() const
 {
     QSettings settings("OpenCOMAL", "IDE");
     return settings.value("CpmDrive/HostPath", QString()).toString().trimmed();
+}
+
+bool MainWindow::reportCpm3() const
+{
+    QSettings settings("OpenCOMAL", "IDE");
+    return settings.value("CpmDrive/ReportCpm3", false).toBool();
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)

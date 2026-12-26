@@ -64,6 +64,7 @@ BackendRunResult Z80BackendStub::run(const BackendRunContext& ctx)
     request.consoleInputSource = ctx.z80ConsoleInput;
     request.consoleOutputSink = outputSink;
     request.hostDirectory = ctx.cpmDrivePath;
+    request.cpmVersion = ctx.cpm3 ? 0x31 : 0x22;
     request.executionControl = ctx.executionControl;
     // In the IDE the Stop button ends runaway programs; only headless
     // callers (tests) keep the default instruction limit.

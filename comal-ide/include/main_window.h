@@ -55,6 +55,7 @@ private:
     void restoreWindowState();
     void applyFontSettingsFromDialog(SettingsDialog *dialog);
     QString currentCpmDrivePath() const;
+    bool reportCpm3() const;
 
     // Central widget
     CodeEditorPanel *codeEditor_;

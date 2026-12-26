@@ -1297,6 +1297,34 @@ fcb2:   db 0,"NOFILE  XYZ" : ds 24
     PASS();
 }
 
+void test_ide_context_reports_cpm3(const std::filesystem::path& dir)
+{
+    TEST(ide_context_reports_cpm3);
+
+    // Prints the low version digit from BDOS 12: '2' by default, '1' when the
+    // IDE setting "Report CP/M 3.1" sets BackendRunContext::cpm3.
+    const std::filesystem::path comPath = dir / "version.com";
+    ASSERT_TRUE(writeComFile(comPath, {
+                    0x0E, 0x0C, 0xCD, 0x05, 0x00,   // ld c,12 : call 5
+                    0xE6, 0x0F, 0xC6, '0',          // and 0Fh : add a,'0'
+                    0x5F, 0x0E, 0x02, 0xCD, 0x05, 0x00,   // ld e,a : ld c,2 : call 5
+                    0xC3, 0x00, 0x00,               // jp 0
+                }),
+                "failed to write version.com");
+
+    Z80BackendStub backend;
+    BackendRunContext ctx;
+    ctx.interpreter = nullptr;
+    ctx.programPath = QString::fromStdString(comPath.string());
+    const BackendRunResult cpm22 = backend.run(ctx);
+    ctx.cpm3 = true;
+    const BackendRunResult cpm3 = backend.run(ctx);
+    ASSERT_TRUE(cpm22.ok && cpm3.ok, "version program failed");
+    ASSERT_TRUE(cpm22.z80RuntimeOutput.toStdString() == "2", "default should report CP/M 2.2");
+    ASSERT_TRUE(cpm3.z80RuntimeOutput.toStdString() == "1", "cpm3 should report CP/M 3.1");
+    PASS();
+}
+
 } // namespace
 
 int main()
@@ -1333,6 +1361,7 @@ int main()
     test_cpm3_chain_to_program(tmpDir);
     test_cpm3_bios_entries(tmpDir);
     test_cpm3_system_control_block(tmpDir);
+    test_ide_context_reports_cpm3(tmpDir);
 
     std::cout << "Passed: " << gPassed << " Failed: " << gFailed << "\n";
     return gFailed == 0 ? 0 : 1;

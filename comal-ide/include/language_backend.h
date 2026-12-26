@@ -36,6 +36,8 @@ struct BackendRunContext {
     IBackendConsoleInput *z80ConsoleInput{nullptr};
     /// Start the CP/M command prompt instead of programPath.
     bool cpmPrompt{false};
+    /// Report CP/M 3.1 (BDOS 12) instead of 2.2, for programs that require CP/M 3.
+    bool cpm3{false};
 };
 
 struct BackendRunResult {
