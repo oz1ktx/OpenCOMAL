@@ -49,11 +49,11 @@ mkdir build
 # build the code
 cd build
 cmake ..
-make -j
+make -j2   # 2 parallel jobs; plain "make -j" has no limit and can run out of memory on 8 GB
 # if you want to install OpenCOMAL or distribute it, make a package
 cd ..
 cmake -S . -B build -DCPACK_GENERATOR="DEB;RPM"
-cmake --build build --target package
+cmake --build build --target package --parallel 2
 ```
 
 If you already cloned the repository without submodules, populate the required third-party sources before configuring CMake:

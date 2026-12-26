@@ -1,0 +1,52 @@
+{
+    // Debug build in build-debug/ (ignored by git), so breakpoints work.
+    // The normal build/ folder is left alone.
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Configure (Debug)",
+            "type": "shell",
+            "command": "cmake",
+            "args": [
+                "-S", "${workspaceFolder}",
+                "-B", "${workspaceFolder}/build-debug",
+                "-DCMAKE_BUILD_TYPE=Debug"
+            ],
+            "problemMatcher": []
+        },
+        {
+            "label": "Build (Debug)",
+            "type": "shell",
+            "command": "cmake",
+            // At most 2 compile jobs: a bare --parallel means unlimited make
+            // jobs, and debug builds of the Qt sources can exhaust 8 GB of RAM.
+            "args": ["--build", "${workspaceFolder}/build-debug", "--parallel", "2"],
+            "dependsOn": "Configure (Debug)",
+            "group": { "kind": "build", "isDefault": true },
+            "problemMatcher": {
+                "base": "$gcc",
+                "fileLocation": ["autoDetect", "${workspaceFolder}/build-debug"]
+            }
+        },
+        {
+            "label": "Run tests (Debug)",
+            "type": "shell",
+            "command": "ctest",
+            "args": ["--test-dir", "${workspaceFolder}/build-debug", "--output-on-failure"],
+            "dependsOn": "Build (Debug)",
+            "group": "test",
+            "problemMatcher": []
+        },
+        {
+            // Scratch CP/M drive A: with the CP/M 2.2 utilities, so trying
+            // things at the A> prompt never writes into tests/cpm.
+            // Existing files are kept (cp -n).
+            "label": "Prepare CP/M drive",
+            "type": "shell",
+            "command": "mkdir -p build-debug/cpm-drive && cp -n tests/cpm/cpm22/*.COM tests/cpm/TEST.TXT tests/cpm/HELLO.ASM tests/cpm/bbcbasic/BBCBASIC.COM build-debug/cpm-drive/",
+            "options": { "cwd": "${workspaceFolder}" },
+            "dependsOn": "Build (Debug)",
+            "problemMatcher": []
+        }
+    ]
+}

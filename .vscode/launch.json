@@ -1,0 +1,79 @@
+{
+    // Run and debug OpenCOMAL from VS Code (C/C++ extension, gdb).
+    // Every configuration first builds the Debug build in build-debug/.
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "OpenCOMAL IDE",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build-debug/comal-ide/comal-ide",
+            "args": [],
+            "cwd": "${workspaceFolder}",
+            "MIMode": "gdb",
+            "setupCommands": [
+                { "description": "Pretty-print STL and Qt containers", "text": "-enable-pretty-printing", "ignoreFailures": true }
+            ],
+            "preLaunchTask": "Build (Debug)"
+        },
+        {
+            "name": "comal-run: current .lst file",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build-debug/libcomal-runtime/comal-run",
+            "args": ["${file}"],
+            "cwd": "${fileDirname}",
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "setupCommands": [
+                { "description": "Pretty-print STL containers", "text": "-enable-pretty-printing", "ignoreFailures": true }
+            ],
+            "preLaunchTask": "Build (Debug)"
+        },
+        {
+            // Runs the open .COM, .asm, .z80 or .s file; its folder is drive A:.
+            "name": "cpm-run: current file",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build-debug/libcomal-cpm/cpm-run",
+            "args": ["${file}"],
+            "cwd": "${fileDirname}",
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "setupCommands": [
+                { "description": "Pretty-print STL containers", "text": "-enable-pretty-printing", "ignoreFailures": true }
+            ],
+            "preLaunchTask": "Build (Debug)"
+        },
+        {
+            // CP/M A> prompt on a scratch drive holding the CP/M 2.2 utilities,
+            // BBC BASIC and HELLO.ASM. Type EXIT to leave.
+            "name": "cpm-run: A> prompt",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build-debug/libcomal-cpm/cpm-run",
+            "args": [],
+            "cwd": "${workspaceFolder}/build-debug/cpm-drive",
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "setupCommands": [
+                { "description": "Pretty-print STL containers", "text": "-enable-pretty-printing", "ignoreFailures": true }
+            ],
+            "preLaunchTask": "Prepare CP/M drive"
+        },
+        {
+            "name": "Test: Z80 backend BDOS",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build-debug/comal-ide/test_z80_backend_bdos",
+            "args": [],
+            "cwd": "${workspaceFolder}/build-debug/comal-ide",
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "setupCommands": [
+                { "description": "Pretty-print STL and Qt containers", "text": "-enable-pretty-printing", "ignoreFailures": true }
+            ],
+            "preLaunchTask": "Build (Debug)"
+        }
+    ]
+}

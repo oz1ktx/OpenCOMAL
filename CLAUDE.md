@@ -11,7 +11,7 @@ file and `docs/PROJECT_STATUS.md` predate the Z80/CP/M work; this file is the mo
 
 ```bash
 git submodule update --init --recursive        # third_party/Z80, Zeta, sjasmplus
-cd build && cmake .. && make -j$(nproc)
+cd build && cmake .. && make -j2                  # at most 2 jobs: 8 GB RAM, more can trigger the OOM killer
 ./build/libcomal-runtime/comal-run path/to/file.lst   # batch COMAL runner
 ./build/comal-ide/comal-ide                           # Qt6 IDE
 ./build/libcomal-cpm/cpm-run [-t] [PROG.COM [ARGS]]   # run a CP/M binary, or the A> prompt without one (-t: trace)
