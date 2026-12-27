@@ -739,8 +739,7 @@ void MainWindow::onStop()
 {
     if (worker_ && worker_->isRunning()) {
         worker_->requestStop();
-        if (directCommand_->isReadingLine())
-            directCommand_->endComalProgram();
+        directCommand_->cancelInput();
         stateLabel_->setText(tr("Stopping..."));
     }
 }
@@ -786,7 +785,7 @@ void MainWindow::onRunFinished()
     codeEditor_->clearExecutionHighlight();
 
     if (completedDirectCommand)
-        directCommand_->focusInput();
+        directCommand_->focusTerminal();
 }
 
 void MainWindow::onRunError(const QString &message, int lineNumber)
@@ -802,7 +801,7 @@ void MainWindow::onRunError(const QString &message, int lineNumber)
     stateLabel_->setText(tr("Error"));
     updateRunActionVisual(false);
     if (completedDirectCommand)
-        directCommand_->focusInput();
+        directCommand_->focusTerminal();
 
     codeEditor_->clearExecutionHighlight();
     if (lineNumber > 0)
@@ -821,8 +820,10 @@ void MainWindow::onExecutionPaused(int lineNumber)
 
 void MainWindow::onDirectCommand(const QString &command)
 {
-    if (worker_ && worker_->isRunning())
+    if (worker_ && worker_->isRunning()) {
+        directCommand_->showPrompt();
         return;
+    }
 
     lastActionWasDirectCommand_ = true;
     if (!worker_) {
@@ -843,6 +844,7 @@ void MainWindow::onDirectCommand(const QString &command)
     worker_->setDirectCommand(command);
     stateLabel_->setText(tr("Running"));
     updateRunActionVisual(true);
+    beginProgramConsole(LanguageId::Comal);
     worker_->start();
 }
 

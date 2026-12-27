@@ -11,13 +11,16 @@ TerminalLineEditor::TerminalLineEditor(std::function<void(const QString &)> writ
 {
 }
 
-void TerminalLineEditor::begin(int columns, int rows)
+void TerminalLineEditor::begin(int columns, int rows, std::vector<QString> *history)
 {
     columns_ = std::max(1, columns);
     rows_ = std::max(1, rows);
     text_.clear();
     cursor_ = 0;
     paintedLength_ = 0;
+    history_ = history;
+    historyIndex_ = history ? history->size() : 0;
+    draft_.clear();
     requestPosition(true);
 }
 
@@ -29,6 +32,25 @@ void TerminalLineEditor::cancel()
     }
     state_ = State::Idle;
     pending_.clear();
+}
+
+void TerminalLineEditor::erase()
+{
+    if (state_ == State::Editing) {
+        write_(moveTo(0) + QStringLiteral("\r\x1b[J"));
+    } else if (state_ == State::AwaitingPosition) {
+        write_(QStringLiteral("\r\x1b[J"));   // nothing typed is shown yet
+    }
+    paintedLength_ = 0;
+}
+
+void TerminalLineEditor::discard()
+{
+    erase();
+    state_ = State::Idle;
+    pending_.clear();
+    text_.clear();
+    cursor_ = 0;
 }
 
 void TerminalLineEditor::resized(int columns, int rows)
@@ -60,6 +82,7 @@ void TerminalLineEditor::requestPosition(bool cursorAtStart)
 {
     cursorAtStart_ = cursorAtStart;
     state_ = State::AwaitingPosition;
+    ++awaitedReplies_;
     write_(QStringLiteral("\x1b[6n"));
 }
 
@@ -77,16 +100,28 @@ void TerminalLineEditor::positionReceived(int row, int column)
     processPending();
 }
 
+bool TerminalLineEditor::takeReply(const QByteArray &bytes)
+{
+    if (awaitedReplies_ == 0) {
+        return false;
+    }
+    // The terminal sends its reply in one piece, separate from keys.
+    // Only the reply to the last request tells where the line is now.
+    static const QRegularExpression reply(QStringLiteral("^\x1b\\[(\\d+);(\\d+)R$"));
+    const auto match = reply.match(QString::fromLatin1(bytes));
+    if (!match.hasMatch()) {
+        return false;
+    }
+    if (--awaitedReplies_ == 0 && state_ == State::AwaitingPosition) {
+        positionReceived(match.captured(1).toInt(), match.captured(2).toInt());
+    }
+    return true;
+}
+
 void TerminalLineEditor::feed(const QByteArray &bytes)
 {
-    if (state_ == State::AwaitingPosition) {
-        // The terminal sends its reply in one piece, separate from keys.
-        static const QRegularExpression reply(QStringLiteral("^\x1b\\[(\\d+);(\\d+)R$"));
-        const auto match = reply.match(QString::fromLatin1(bytes));
-        if (match.hasMatch()) {
-            positionReceived(match.captured(1).toInt(), match.captured(2).toInt());
-            return;
-        }
+    if (takeReply(bytes)) {
+        return;
     }
     pending_ += bytes;
     if (state_ == State::Editing) {
@@ -105,7 +140,16 @@ void TerminalLineEditor::processPending()
     if (!reading) {
         write_(moveTo(text_.size()) + QLatin1Char('\n'));
         state_ = State::Idle;
-        finished_(QString::fromUcs4(text_.data(), static_cast<qsizetype>(text_.size())));
+        const QString line = QString::fromUcs4(text_.data(), static_cast<qsizetype>(text_.size()));
+        if (history_ && !line.trimmed().isEmpty() && (history_->empty() || history_->back() != line)) {
+            history_->push_back(line);
+            constexpr std::size_t kHistoryLines = 200;
+            if (history_->size() > kHistoryLines) {
+                history_->erase(history_->begin());
+            }
+        }
+        history_ = nullptr;
+        finished_(line);
     }
 }
 
@@ -149,6 +193,10 @@ bool TerminalLineEditor::processKey()
             cursor_ = text_.size();
         } else if (key == "3~" && cursor_ < text_.size()) {
             erase(cursor_);
+        } else if (key == "A") {
+            recall(-1);
+        } else if (key == "B") {
+            recall(+1);
         }
         return true;
     }
@@ -183,6 +231,28 @@ void TerminalLineEditor::erase(std::size_t index)
 {
     dirtyFrom_ = std::min(dirtyFrom_, index);
     text_.erase(index, 1);
+}
+
+void TerminalLineEditor::recall(int step)
+{
+    if (!history_) {
+        return;
+    }
+    const std::size_t size = history_->size();
+    if ((step < 0 && historyIndex_ == 0) || (step > 0 && historyIndex_ >= size)) {
+        return;
+    }
+    if (historyIndex_ == size) {
+        draft_ = text_;
+    }
+    historyIndex_ = step < 0 ? historyIndex_ - 1 : historyIndex_ + 1;
+    std::u32string line = historyIndex_ == size ? draft_ : (*history_)[historyIndex_].toStdU32String();
+    while (!line.empty() && !fits(line.size())) {
+        line.pop_back();
+    }
+    text_ = line;
+    cursor_ = text_.size();
+    dirtyFrom_ = 0;
 }
 
 /// The line and the cursor after it must fit on the screen.

@@ -235,7 +235,8 @@ interpreter's engine). Work on other threads is now tracked (`libcomal-sound/src
 played in order by one thread per synth. At the same time, `PLAY` options (`NOWAIT`, `ASYNC`, `VOL`, `DUR`) are recognised (they never
 were), `PLAY "STOP"` ends the whole melody and the queued ones, and Stop/Ctrl+C ends a waiting `PLAY` or `TONE`.
 
-Done: COMAL `INPUT` is typed in the console terminal. Direct commands stay in the command box on purpose; programs are written in the editor.
+Done: COMAL `INPUT` is typed in the console terminal. Direct commands are typed there too, at a `> ` prompt with Up/Down history;
+the separate command box is gone. Programs are written in the editor.
 
 ---
 

@@ -86,7 +86,9 @@ bash tests/run_tests.sh                               # COMAL program tests only
   directory and can be remapped in IDE settings. There is no disk-image emulation.
 - Console output goes to the same Direct Command panel as COMAL `PRINT`. IDE input is wired to Z80 console reads.
 - COMAL `INPUT` is typed in the same terminal: `QtIO::readLine()` → `DirectCommandPanel::requestLine()` → `TerminalLineEditor`, which asks the terminal
-  for the cursor position (`ESC[6n`) and edits from there. The command box is for direct commands only; do not add a COMAL prompt to the terminal.
+  for the cursor position (`ESC[6n`) and edits from there. Direct commands are typed in the terminal too, at a `> ` prompt that
+  `DirectCommandPanel::showPrompt()` shows whenever nothing runs (same line editor, with Up/Down history); there is no separate command box.
+  Output that arrives at the prompt is written where the prompt was, and the prompt follows it.
   Stop ends the wait with `QtIO::cancelInput()` (throws `EscapeSignal`); Break waits for the answer. Test: `comal_terminal_input`.
 - qtermwidget forces full font hinting, which can make bold wider than normal text, so the cursor drifts off bold lines.
   `DirectCommandPanel::setTerminalFont` corrects this; do not call `QTermWidget::setTerminalFont` directly.

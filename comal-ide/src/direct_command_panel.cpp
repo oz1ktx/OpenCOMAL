@@ -2,8 +2,6 @@
 
 #include <qtermwidget.h>
 #include <QVBoxLayout>
-#include <QLineEdit>
-#include <QLabel>
 #include <QMenu>
 #include <QAction>
 #include <QFileDialog>
@@ -26,6 +24,7 @@ namespace {
 constexpr int kProgramColumns = 80;
 constexpr int kProgramLines = 24;
 constexpr int kTerminalMargin = 4;
+const QString kCommandPrompt = QStringLiteral("> ");
 
 qreal textWidth(QFont font, bool bold)
 {
@@ -60,7 +59,7 @@ void configureTerminalPty(int fd)
 DirectCommandPanel::DirectCommandPanel(QWidget *parent)
     : QWidget(parent)
     , lineEditor_([this](const QString &text) { writeTerminal(text); output_->scrollToEnd(); },
-                  [this](const QString &line) { emit inputEntered(line); })
+                  [this](const QString &line) { lineFinished(line); })
 {
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(2, 2, 2, 2);
@@ -94,32 +93,19 @@ DirectCommandPanel::DirectCommandPanel(QWidget *parent)
         if (length <= 0) {
             return;
         }
+        const QByteArray bytes(data, length);
+        if (lineEditor_.takeReply(bytes)) {
+            return;   // a late answer to the line editor's position request
+        }
         if (programKeyboard_) {
-            emit programKeys(QByteArray(data, length));
-        } else if (comalProgram_) {
-            lineEditor_.feed(QByteArray(data, length));
+            emit programKeys(bytes);
+        } else if (comalProgram_ || readingCommand_) {
+            lineEditor_.feed(bytes);
         }
     });
 
-    // Command input line
-    inputRow_ = new QWidget(this);
-    auto *inputLayout = new QHBoxLayout(inputRow_);
-    inputLayout->setContentsMargins(0, 0, 0, 0);
-    promptLabel_ = new QLabel(tr(">"), this);
-    promptLabel_->setFont(QFont("Monospace", 10));
-    input_ = new QLineEdit(this);
-    input_->setObjectName(QStringLiteral("commandInput"));
-    input_->setFont(QFont("Monospace", 10));
-    input_->setPlaceholderText(tr("Enter COMAL command..."));
-    inputLayout->addWidget(promptLabel_);
-    inputLayout->addWidget(input_);
-    layout->addWidget(inputRow_);
-
-    connect(input_, &QLineEdit::returnPressed,
-            this,   &DirectCommandPanel::onCommandEntered);
-
-    // Welcome message
-    appendOutput("OpenCOMAL Direct Command\nReady.\n");
+    appendOutput(tr("OpenCOMAL. Type a direct command, or RUN the program in the editor.\n"));
+    showPrompt();
 }
 
 void DirectCommandPanel::writeTerminal(const QString &text)
@@ -132,6 +118,9 @@ void DirectCommandPanel::writeTerminal(const QString &text)
         // COMAL output uses LF as "new line". CP/M programs send CR
         // themselves and use a bare LF to move straight down.
         bytes.replace('\n', "\r\n");
+    }
+    if (!bytes.isEmpty()) {
+        atLineStart_ = bytes.endsWith('\n');
     }
     pendingOutput_ += bytes;
     flushTerminal();
@@ -158,6 +147,19 @@ void DirectCommandPanel::flushTerminal()
 
 void DirectCommandPanel::appendOutput(const QString &text)
 {
+    if (readingCommand_) {
+        // Output that arrives at the prompt (a RUN banner, a SPAWNed
+        // procedure) goes where the prompt was, and the prompt follows it.
+        lineEditor_.erase();
+        writeTerminal(text);
+        if (!atLineStart_) {
+            writeTerminal(QStringLiteral("\n"));
+        }
+        writeTerminal(kCommandPrompt);
+        lineEditor_.restart();
+        output_->scrollToEnd();
+        return;
+    }
     // Only SPAWNed procedures can print while INPUT waits.
     lineEditor_.moveToEnd();
     writeTerminal(text);
@@ -170,34 +172,58 @@ void DirectCommandPanel::clearOutputPanel()
     clearOutput();
 }
 
-void DirectCommandPanel::focusInput()
+void DirectCommandPanel::showPrompt()
 {
-    input_->setFocus();
+    if (readingCommand_ || comalProgram_ || programKeyboard_) {
+        return;
+    }
+    if (!atLineStart_) {
+        writeTerminal(QStringLiteral("\n"));
+    }
+    writeTerminal(kCommandPrompt);
+    output_->scrollToEnd();
+    inputPrompt_ = kCommandPrompt;
+    readingCommand_ = true;
+    lineEditor_.begin(output_->screenColumnsCount(), output_->screenLinesCount(), &history_);
 }
 
-void DirectCommandPanel::onCommandEntered()
+void DirectCommandPanel::lineFinished(const QString &line)
 {
-    QString cmd = input_->text();
-    if (cmd.isEmpty()) return;
-
-    input_->clear();
-    emit lineEntered(cmd);
+    if (!readingCommand_) {
+        emit inputEntered(line);
+        return;
+    }
+    readingCommand_ = false;
+    if (line.trimmed().isEmpty()) {
+        showPrompt();
+        return;
+    }
+    emit lineEntered(line);
 }
 
 void DirectCommandPanel::beginComalProgram()
 {
-    comalProgram_ = true;
-    if (input_->hasFocus()) {
-        focusTerminal();   // Qt would pick the next widget, perhaps the editor
+    if (readingCommand_) {
+        lineEditor_.discard();   // the program's output starts where the prompt was
+        readingCommand_ = false;
     }
-    inputRow_->setEnabled(false);
+    comalProgram_ = true;
 }
 
 void DirectCommandPanel::endComalProgram()
 {
-    lineEditor_.cancel();
+    if (!readingCommand_) {
+        lineEditor_.cancel();
+    }
     comalProgram_ = false;
-    inputRow_->setEnabled(true);
+    showPrompt();
+}
+
+void DirectCommandPanel::cancelInput()
+{
+    if (!readingCommand_) {
+        lineEditor_.cancel();
+    }
 }
 
 void DirectCommandPanel::requestLine(const QString &prompt)
@@ -262,8 +288,11 @@ void DirectCommandPanel::setProgramKeyboard(bool enabled)
         // line-drawing character set, hidden cursor.
         writeTerminal(QStringLiteral("\x1b" "7\x1b[r\x1b" "8\x1b[0m\x1b(B\x0f\x1b[?25h"));
     }
+    if (enabled && readingCommand_) {
+        lineEditor_.discard();
+        readingCommand_ = false;
+    }
     programKeyboard_ = enabled;
-    inputRow_->setVisible(!enabled);
     updateTerminalMinimumSize();
     if (enabled) {
         focusTerminal();
@@ -355,7 +384,6 @@ QWidget *DirectCommandPanel::terminalDisplay() const
 void DirectCommandPanel::applyFont(const QFont &font)
 {
     setTerminalFont(font);
-    input_->setFont(font);
     updateTerminalMinimumSize();
 }
 

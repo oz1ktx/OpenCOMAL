@@ -11,7 +11,6 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QElapsedTimer>
-#include <QLineEdit>
 #include <QTest>
 
 #include <functional>
@@ -117,6 +116,41 @@ struct Session {
     }
 };
 
+/// The console on its own, at the command prompt.
+struct Console {
+    DirectCommandPanel panel;
+    QStringList commands;
+
+    Console()
+    {
+        QObject::connect(&panel, &DirectCommandPanel::lineEntered, &panel,
+                         [this](const QString& line) { commands << line; });
+        panel.resize(800, 400);
+        panel.show();
+    }
+
+    QTermWidget* terminal() { return panel.findChild<QTermWidget*>(); }
+    QWidget* keyboardTarget() { return terminal()->focusProxy() ? terminal()->focusProxy() : terminal(); }
+
+    QStringList screen()
+    {
+        QTermWidget* term = terminal();
+        const int top = term->historyLinesCount();
+        term->setSelectionStart(top, 0);
+        term->setSelectionEnd(top + term->screenLinesCount() - 1, term->screenColumnsCount() - 1);
+        return term->selectedText(true).split('\n');
+    }
+
+    bool shows(const QString& text) { return waitFor([&] { return screen().join('\n').contains(text); }); }
+    void type(const QString& text) { QTest::keyClicks(keyboardTarget(), text); }
+    void press(Qt::Key key, int count = 1)
+    {
+        while (count-- > 0) {
+            QTest::keyClick(keyboardTarget(), key);
+        }
+    }
+};
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -128,9 +162,8 @@ int main(int argc, char** argv)
     {
         Session s(QStringLiteral("INPUT \"Name: \": name$\nPRINT \"<\";name$;\">\"\n"
                                  "INPUT \"Two numbers: \": a,b\nPRINT \"Sum\";a+b\n"));
-        auto* box = s.panel.findChild<QLineEdit*>(QStringLiteral("commandInput"));
         check(s.asked(), "INPUT asks in the terminal");
-        check(!box->isEnabled(), "the command box is off while a program runs");
+        check(!s.panel.isReadingCommand(), "there is no command prompt while a program runs");
         s.type(QStringLiteral("Grace"));
         check(s.shows(QStringLiteral("Name: Grace")), "typed text appears after the prompt");
         s.press(Qt::Key_Return);
@@ -138,7 +171,7 @@ int main(int argc, char** argv)
         s.type(QStringLiteral("30,12"));
         s.press(Qt::Key_Return);
         check(s.printed(QStringLiteral("42")), "one line answers several variables");
-        check(s.ended() && box->isEnabled(), "the command box is back when the program ends");
+        check(s.ended() && s.panel.isReadingCommand(), "the command prompt is back when the program ends");
     }
 
     {
@@ -256,6 +289,49 @@ int main(int argc, char** argv)
         check(!s.finished && !s.output.contains(QStringLiteral("[")), "the program pauses after the answer");
         s.worker.requestContinue();
         check(s.printed(QStringLiteral("[abc]")) && s.ended(), "Continue goes on with the answer");
+    }
+
+    {
+        // Direct commands are typed at a prompt in the same terminal.
+        Console c;
+        check(c.shows(QStringLiteral("> ")) && c.panel.isReadingCommand(), "the terminal shows a command prompt");
+        c.type(QStringLiteral("PRINT 1"));
+        c.press(Qt::Key_Return);
+        check(waitFor([&] { return c.commands == QStringList{QStringLiteral("PRINT 1")}; }),
+              "a line typed at the prompt is a direct command");
+        check(!c.panel.isReadingCommand(), "the prompt waits for the command to finish");
+        c.panel.endComalProgram();   // as when the command has run
+        c.type(QStringLiteral("PRINT 2"));
+        c.press(Qt::Key_Return);
+        waitFor([&] { return c.commands.size() == 2; });
+        c.panel.endComalProgram();
+        c.press(Qt::Key_Return);
+        QTest::qWait(200);
+        check(c.panel.isReadingCommand() && c.commands.size() == 2, "an empty line is not a command");
+        c.press(Qt::Key_Up, 2);
+        check(c.shows(QStringLiteral("> PRINT 1")), "Up recalls earlier commands");
+        c.press(Qt::Key_Return);
+        check(waitFor([&] { return c.commands.value(2) == QStringLiteral("PRINT 1"); }), "a recalled command runs");
+        c.panel.endComalProgram();
+        c.type(QStringLiteral("ab"));
+        c.press(Qt::Key_Up);
+        c.press(Qt::Key_Down);
+        c.type(QStringLiteral("c"));
+        check(c.shows(QStringLiteral("> abc")), "Down returns to the line being typed");
+        c.panel.appendOutput(QStringLiteral("BANNER\n"));
+        check(waitFor([&] {
+                  const QStringList lines = c.screen();
+                  const int banner = lines.indexOf(QStringLiteral("BANNER"));
+                  return banner > 0 && lines.value(banner + 1).startsWith(QStringLiteral("> abc"))
+                      && lines.filter(QStringLiteral("> abc")).size() == 1;
+              }), "output at the prompt goes above it");
+        c.type(QStringLiteral("d"));
+        c.press(Qt::Key_Return);
+        check(waitFor([&] { return c.commands.value(3) == QStringLiteral("abcd"); }), "and the command is kept");
+        c.panel.beginComalProgram();
+        c.panel.appendOutput(QStringLiteral("OUT\n"));
+        c.panel.endComalProgram();
+        check(c.shows(QStringLiteral("OUT\n> ")), "the prompt follows the program's output");
     }
 
     std::cout << (gFailed == 0 ? "All passed\n" : "Some tests FAILED\n");
