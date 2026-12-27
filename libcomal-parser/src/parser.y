@@ -44,6 +44,10 @@ extern struct comal_line *stat_dup(struct comal_line *stat);
 
 %}
 
+/* A string variable followed by '(' can start an array index or a substring
+   (a$(1) or a$(1:2)). Bison shifts, which reads it as an index first. */
+%expect 3
+
 %union
 	{
 		long num;

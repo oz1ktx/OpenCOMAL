@@ -431,8 +431,10 @@ void execLine(Interpreter& interp, ComalLine* line) {
         auto* expr = std::get_if<Expression*>(&line->contents());
         if (expr && *expr) {
             std::string cmd = evalString(interp, *expr);
-            if (!cmd.empty())
-                std::system(cmd.c_str());
+            if (!cmd.empty()) {
+                // OS runs the command and goes on; COMAL has no use for its exit status.
+                [[maybe_unused]] const int status = std::system(cmd.c_str());
+            }
         }
         break;
     }
