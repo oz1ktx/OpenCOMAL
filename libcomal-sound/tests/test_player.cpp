@@ -70,7 +70,11 @@ int main()
         check(std::abs(changes - 88) <= 2, "TONE has its frequency (441 Hz: 88 sign changes in 100 ms)");
         check(peak(samples) > 0.25f && peak(samples) < 0.35f, "TONE has its amplitude");
         check(std::abs(samples.front()) < 0.01f && std::abs(samples.back()) < 0.01f, "TONE fades in and out");
-        check(peak(render(player, 50.0)) == 0.0f, "silence after TONE");
+        // Some FluidSynth builds leave tiny values in their effects output when
+        // nothing plays; anything below -80 dB counts as silence.
+        const float after = peak(render(player, 50.0));
+        if (after != 0.0f) std::cout << "    peak after TONE: " << after << "\n";
+        check(after < 1e-4f, "silence after TONE");
     }
 
     {

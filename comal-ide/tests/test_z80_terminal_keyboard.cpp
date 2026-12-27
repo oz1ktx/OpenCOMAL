@@ -12,6 +12,7 @@
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QImage>
 #include <QTemporaryDir>
@@ -263,6 +264,12 @@ last:   db 27,"[1;1H",27,"[K",27,"[7m","DONE",0
         QWidget* display = terminal->focusProxy() ? terminal->focusProxy() : terminal;
         bool aligned = true;
         for (const char* family : {"Noto Sans Mono", "Monospace", "DejaVu Sans Mono", "Liberation Mono"}) {
+            // A family that is not installed is replaced by whatever the system picks,
+            // which may not be monospaced at all.
+            if (!QFontDatabase::hasFamily(QLatin1String(family))) {
+                std::cout << "    " << family << ": not installed, skipped\n";
+                continue;
+            }
             for (int size = 8; size <= 18; ++size) {
                 panel.applyFont(QFont(QLatin1String(family), size));
                 panel.appendOutput(QStringLiteral("\x1b[0m\x1b[2J\x1b[?25l\x1b[1;1H\x1b[1m%1#\x1b[3;71H#").arg(QString(70, 'M')));
