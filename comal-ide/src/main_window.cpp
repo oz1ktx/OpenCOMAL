@@ -197,39 +197,38 @@ void MainWindow::createMenus()
 {
     // File
     auto *fileMenu = menuBar()->addMenu(tr("&File"));
-    fileMenu->addAction(tr("&New"),        this, &MainWindow::onNew,    QKeySequence::New);
-    fileMenu->addAction(tr("&Open..."),    this, &MainWindow::onOpen,   QKeySequence::Open);
-    fileMenu->addAction(tr("&Save"),       this, &MainWindow::onSave,   QKeySequence::Save);
+    fileMenu->addAction(tr("&New"), QKeySequence::New, this, &MainWindow::onNew);
+    fileMenu->addAction(tr("&Open..."), QKeySequence::Open, this, &MainWindow::onOpen);
+    fileMenu->addAction(tr("&Save"), QKeySequence::Save, this, &MainWindow::onSave);
     fileMenu->addAction(tr("Save &As..."), this, &MainWindow::onSaveAs);
     fileMenu->addSeparator();
     fileMenu->addAction(tr("Recent Files"))->setEnabled(false);
     fileMenu->addSeparator();
-    fileMenu->addAction(tr("&Close"),      this, &MainWindow::onCloseTab, QKeySequence::Close);
-    fileMenu->addAction(tr("E&xit"),       this, &QWidget::close, QKeySequence::Quit);
+    fileMenu->addAction(tr("&Close"), QKeySequence::Close, this, &MainWindow::onCloseTab);
+    fileMenu->addAction(tr("E&xit"), QKeySequence::Quit, this, &QWidget::close);
 
     // Edit
     auto *editMenu = menuBar()->addMenu(tr("&Edit"));
-    editMenu->addAction(tr("&Undo"), this, [this]{
+    editMenu->addAction(tr("&Undo"), QKeySequence::Undo, this, [this]{
         if (auto *e = codeEditor_->currentEditor()) e->undo();
-    }, QKeySequence::Undo);
-    editMenu->addAction(tr("&Redo"), this, [this]{
+    });
+    editMenu->addAction(tr("&Redo"), QKeySequence::Redo, this, [this]{
         if (auto *e = codeEditor_->currentEditor()) e->redo();
-    }, QKeySequence::Redo);
+    });
     editMenu->addSeparator();
-    editMenu->addAction(tr("Cu&t"), this, [this]{
+    editMenu->addAction(tr("Cu&t"), QKeySequence::Cut, this, [this]{
         if (auto *e = codeEditor_->currentEditor()) e->cut();
-    }, QKeySequence::Cut);
-    editMenu->addAction(tr("&Copy"), this, [this]{
+    });
+    editMenu->addAction(tr("&Copy"), QKeySequence::Copy, this, [this]{
         if (auto *e = codeEditor_->currentEditor()) e->copy();
-    }, QKeySequence::Copy);
-    editMenu->addAction(tr("&Paste"), this, [this]{
+    });
+    editMenu->addAction(tr("&Paste"), QKeySequence::Paste, this, [this]{
         if (auto *e = codeEditor_->currentEditor()) e->paste();
-    }, QKeySequence::Paste);
+    });
     editMenu->addSeparator();
-    editMenu->addAction(tr("&Find/Replace..."), this, []{}, QKeySequence::Find);
+    editMenu->addAction(tr("&Find/Replace..."), QKeySequence::Find, this, []{});
     editMenu->addSeparator();
-    editMenu->addAction(tr("Format &Source"), this, &MainWindow::onFormatSource,
-                         QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F));
+    editMenu->addAction(tr("Format &Source"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F), this, &MainWindow::onFormatSource);
     editMenu->addSeparator();
     editMenu->addAction(tr("Clear &Output"), this, &MainWindow::onClearOutput);
 
@@ -238,11 +237,9 @@ void MainWindow::createMenus()
     // These actions are shared with the toolbar. A second action with the same
     // shortcut would make the key ambiguous, and Qt then triggers neither.
     runAction_ = progMenu->addAction(tr("&Run"), QKeySequence(Qt::Key_F5), this, &MainWindow::onRun);
-    assembleAction_ = progMenu->addAction(tr("&Assemble"), this, &MainWindow::onAssemble,
-                                          QKeySequence(Qt::CTRL | Qt::Key_F9));
+    assembleAction_ = progMenu->addAction(tr("&Assemble"), QKeySequence(Qt::CTRL | Qt::Key_F9), this, &MainWindow::onAssemble);
     assembleAction_->setVisible(false);
-    rebuildAction_ = progMenu->addAction(tr("&Rebuild and Run"), this, &MainWindow::onRebuild,
-                                         QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F9));
+    rebuildAction_ = progMenu->addAction(tr("&Rebuild and Run"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F9), this, &MainWindow::onRebuild);
     rebuildAction_->setVisible(false);
     progMenu->addSeparator();
     stopAction_ = progMenu->addAction(tr("&Stop"), QKeySequence(Qt::SHIFT | Qt::Key_F5), this, &MainWindow::onStop);
@@ -253,10 +250,10 @@ void MainWindow::createMenus()
     stepIntoAction_ = progMenu->addAction(tr("Step &Into"), QKeySequence(Qt::Key_F11), this, &MainWindow::onStepInto);
     stepOverAction_ = progMenu->addAction(tr("Step &Over"), QKeySequence(Qt::Key_F10), this, &MainWindow::onStepOver);
     progMenu->addSeparator();
-    progMenu->addAction(tr("Toggle &Breakpoint"), this, [this]{
+    progMenu->addAction(tr("Toggle &Breakpoint"), QKeySequence(Qt::Key_F9), this, [this]{
         if (codeEditor_)
             codeEditor_->toggleBreakpointAtCurrentLine();
-    }, QKeySequence(Qt::Key_F9));
+    });
 
     progMenu->addSeparator();
     progMenu->addAction(tr("CP/&M Command Prompt"), this, &MainWindow::onCpmPrompt);

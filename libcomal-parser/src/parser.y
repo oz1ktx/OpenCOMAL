@@ -36,7 +36,7 @@ PRIVATE void p_error(const char *msg);
 
 extern int yylex();
 extern int exp_list_of_nums(struct exp_list *root);
-extern char *exp_cmd(struct expression *exp);
+extern const char *exp_cmd(struct expression *exp);
 extern struct comal_line *stat_dup(struct comal_line *stat);
 
 #define PARS_ALLOC(type) static_cast<type *>(mem_alloc(PARSE_POOL, sizeof(type)))
@@ -1849,7 +1849,7 @@ optclosed	:	closedSYM
 
 PRIVATE void p_error(const char *s)
 	{
-		pars_error((char *)s);
+		pars_error("%s", s);
 		yyclearin;
 	}
 	

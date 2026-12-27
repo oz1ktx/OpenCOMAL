@@ -224,7 +224,7 @@ int exp_list_of_nums(struct exp_list *root)
 	return 1;
 }
 
-char *exp_cmd(struct expression *exp)
+const char *exp_cmd(struct expression *exp)
 {
 	if (!exp) return "";
 	/* Unwrap T_EXP_IS_NUM / T_EXP_IS_STRING wrapper */
@@ -272,7 +272,7 @@ void my_printf(int stream, int newline, char *s, ...)
 	}
 }
 
-void fatal(char *s, ...)
+void fatal(const char *s, ...)
 {
 	va_list ap;
 
@@ -339,7 +339,7 @@ void strlwr(char *s)
 	}
 }
 
-void remove_trailing(char *s, char *trailing, char *subst)
+void remove_trailing(char *s, const char *trailing, const char *subst)
 {
 	size_t slen;
 	size_t tlen;

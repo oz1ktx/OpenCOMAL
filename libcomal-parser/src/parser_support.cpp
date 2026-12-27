@@ -29,7 +29,7 @@ PRIVATE char pars_errtxt[MAX_LINELEN];
 #define PARS_ALLOC(type) static_cast<type *>(mem_alloc(PARSE_POOL, sizeof(type)))
 #define PARS_REVERSE(type, root) static_cast<type *>(my_reverse(root))
 
-PUBLIC void yyerror(char *s)
+PUBLIC void yyerror(const char *s)
 {
 	/* No action here */
 }
@@ -291,7 +291,7 @@ PUBLIC struct expression *pars_exp_str(struct expression *strexp)
 }
 
 
-PUBLIC void pars_error(char *s, ...)
+PUBLIC void pars_error(const char *s, ...)
 {
 	va_list ap;
 
