@@ -20,7 +20,7 @@ jobs:
     - name: Install dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y cmake g++ libncurses-dev libreadline-dev qt6-base-dev qt6-svg-dev libqscintilla2-qt6-dev qt6-multimedia-dev libfluidsynth-dev
+        sudo apt-get install -y cmake g++ libncurses-dev libreadline-dev qt6-base-dev qt6-svg-dev libqscintilla2-qt6-dev qt6-multimedia-dev libfluidsynth-dev libqtermwidget6-2-dev bison flex
 
     - name: Build DEB package
       run: |
@@ -47,7 +47,7 @@ jobs:
       run: |
         dnf install -y git cmake gcc-c++ bison flex ncurses-devel readline-devel \
           qt6-qtbase-devel qt6-qtsvg-devel qscintilla-qt6-devel \
-          qt6-qtmultimedia-devel fluidsynth-devel rpm-build
+          qt6-qtmultimedia-devel fluidsynth-devel qtermwidget-devel rpm-build
 
     - name: Checkout code
       uses: actions/checkout@v4
