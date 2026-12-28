@@ -39,3 +39,6 @@ Thumbs.db
 
 # Local CP/M software for manual testing (proprietary, not for the repository)
 /Testing/
+
+# Assembler output written next to the source by the IDE and cpm-run
+.opencomal-build/
