@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QWidget>
+
+#include "language_profile.h"
 #include <QVariantList>
 #include <QVector>
 
@@ -23,6 +25,10 @@ public slots:
     void updateMemory(const QVariantList &memoryRows);
     void updateDisassembly(const QVariantList &lines);
     void clearZ80State();
+
+    /// Show the tabs that apply to @p language: variables and the call stack
+    /// for COMAL, registers, flags, memory and disassembly for Z80.
+    void setLanguage(LanguageId language);
 
 signals:
     /// Emitted when a call-stack frame is activated (double-clicked).

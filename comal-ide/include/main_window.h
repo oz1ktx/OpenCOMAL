@@ -43,7 +43,8 @@ private:
     void restoreDefaultLayout();
     void connectRunWorker();
     void updateRunActionVisual(bool running);
-    void updateAssemblyActionVisibility(const QString &filePath);
+    void updateLanguageViews(const QString &filePath);   // the editor's current file changed
+    void showLanguageViews(LanguageId language);       // debug tabs and docks for one language
 
     void startSingleStepRun(const QString &title);
     void beginProgramConsole(LanguageId language);  // Z80: terminal becomes the keyboard
@@ -66,11 +67,13 @@ private:
     QDockWidget *debugDock_;
     QDockWidget *fileBrowserDock_;
     QDockWidget *helpDock_;
-    QDockWidget *assemblyOutputDock_;
+    QDockWidget *assemblyOutputDock_{nullptr};
+    LanguageId viewLanguage_{LanguageId::Z80Assembly};   // whose views are shown
+    bool assemblyOutputWanted_{false};   // Assembly Output was open when COMAL views took over
 
     DirectCommandPanel *directCommand_;
     GraphicsPanel      *graphics_;
-    DebugPanel         *debug_;
+    DebugPanel         *debug_{nullptr};
     FileBrowserPanel   *fileBrowser_;
     HelpPanel          *help_;
     AssemblyOutputPanel *assemblyOutput_;

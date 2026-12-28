@@ -189,6 +189,10 @@ MainWindow::MainWindow(QWidget *parent)
 
     // Restore window state and settings from previous session
     restoreWindowState();
+
+    // The restored layout may show Z80 views; take them away for COMAL.
+    viewLanguage_ = LanguageId::Z80Assembly;
+    showLanguageViews(codeEditor_->currentLanguage());
 }
 
 // ── Menus ───────────────────────────────────────────────────────────
@@ -381,7 +385,7 @@ void MainWindow::createToolBar()
     connect(saveSvgAction, &QAction::triggered, this, &MainWindow::onSaveSvgGraphics);
 
     updateRunActionVisual(false);
-    updateAssemblyActionVisibility(codeEditor_->currentFilePath());
+    updateLanguageViews(codeEditor_->currentFilePath());
 }
 
 void MainWindow::updateRunActionVisual(bool running)
@@ -392,7 +396,7 @@ void MainWindow::updateRunActionVisual(bool running)
     runAction_->setToolTip(running ? tr("Program is running (F5 continues when paused)") : tr("Run program (F5)"));
 }
 
-void MainWindow::updateAssemblyActionVisibility(const QString &filePath)
+void MainWindow::updateLanguageViews(const QString &filePath)
 {
     const QString lower = filePath.toLower();
     const bool isAssembly = lower.endsWith(".asm") || lower.endsWith(".z80") || lower.endsWith(".s");
@@ -401,6 +405,26 @@ void MainWindow::updateAssemblyActionVisibility(const QString &filePath)
         assembleAction_->setVisible(isAssembly);
     if (rebuildAction_)
         rebuildAction_->setVisible(isAssembly);
+
+    // While a program runs, its views stay (see beginProgramConsole).
+    if (!(worker_ && worker_->isRunning()))
+        showLanguageViews(detectLanguageFromFilePath(filePath));
+}
+
+void MainWindow::showLanguageViews(LanguageId language)
+{
+    if (!debug_ || !assemblyOutputDock_)
+        return;
+    const bool z80 = language == LanguageId::Z80Assembly;
+    debug_->setLanguage(language);
+    if (!z80 && viewLanguage_ == LanguageId::Z80Assembly) {
+        assemblyOutputWanted_ = assemblyOutputDock_->isVisible();
+        assemblyOutputDock_->hide();
+    } else if (z80 && viewLanguage_ != LanguageId::Z80Assembly && assemblyOutputWanted_) {
+        assemblyOutputDock_->show();
+    }
+    assemblyOutputDock_->toggleViewAction()->setVisible(z80);
+    viewLanguage_ = language;
 }
 
 // ── Status bar ──────────────────────────────────────────────────────
@@ -458,7 +482,7 @@ void MainWindow::createPanels()
     
     // Assembly button visibility based on current file type
     connect(codeEditor_, &CodeEditorPanel::currentFileChanged,
-           this,        &MainWindow::updateAssemblyActionVisibility);
+           this,        &MainWindow::updateLanguageViews);
 
     // Breakpoints → debug panel
     connect(codeEditor_, &CodeEditorPanel::breakpointsChanged,
@@ -746,6 +770,8 @@ void MainWindow::onStop()
 
 void MainWindow::beginProgramConsole(LanguageId language)
 {
+    // The debug views follow the running program, whatever the editor shows.
+    showLanguageViews(language);
     // Z80 programs read the keyboard key by key from the terminal (CP/M
     // console); COMAL programs read whole lines from it (INPUT).
     if (language != LanguageId::Z80Assembly) {
@@ -762,6 +788,7 @@ void MainWindow::endProgramConsole()
     if (directCommand_->isProgramKeyboard())
         directCommand_->setProgramKeyboard(false);
     directCommand_->endComalProgram();
+    showLanguageViews(codeEditor_->currentLanguage());
 }
 
 void MainWindow::onInputRequested(const QString &prompt)

@@ -63,6 +63,26 @@ DebugPanel::DebugPanel(QWidget *parent)
     layout->addWidget(tabs_);
 }
 
+void DebugPanel::setLanguage(LanguageId language)
+{
+    const bool z80 = language == LanguageId::Z80Assembly;
+    const QList<QPair<QWidget *, bool>> tabs = {
+        {variables_, !z80}, {callStack_, !z80}, {breakpoints_, true},
+        {registers_, z80},  {flags_, z80},      {memory_, z80}, {disassembly_, z80},
+    };
+    for (const auto &[widget, visible] : tabs) {
+        tabs_->setTabVisible(tabs_->indexOf(widget), visible);
+    }
+    if (!tabs_->isTabVisible(tabs_->currentIndex())) {
+        for (int i = 0; i < tabs_->count(); ++i) {
+            if (tabs_->isTabVisible(i)) {
+                tabs_->setCurrentIndex(i);
+                break;
+            }
+        }
+    }
+}
+
 void DebugPanel::updateVariables(const QVariantList &variables)
 {
     variables_->clear();
