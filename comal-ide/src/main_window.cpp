@@ -1137,7 +1137,7 @@ void MainWindow::onAssemblyStarted(const QString &sourcePath)
 
 void MainWindow::onAssemblySucceeded(const QString &outputPath, const QString &listingPath, double elapsedSeconds, const QString &consoleOutput)
 {
-    const QString message = tr("✓ Assembled in %.2fs").arg(elapsedSeconds);
+    const QString message = tr("✓ Assembled in %1 s").arg(elapsedSeconds, 0, 'f', 2);
     stateLabel_->setText(message);
     statusBar()->showMessage(message, 3000);  // Show for 3 seconds
     

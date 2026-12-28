@@ -96,11 +96,11 @@ void AssemblyOutputPanel::displayStatistics(const QString &filename, double elap
     stats += tr("Source File:    %1\n").arg(QFileInfo(filename).fileName());
     stats += tr("Output File:    %1\n").arg(QFileInfo(outputPath).fileName());
     stats += tr("Output Size:    %1 bytes\n").arg(outputSize);
-    stats += tr("Time:           %.3f seconds\n").arg(elapsedSeconds);
+    stats += tr("Time:           %1 seconds\n").arg(elapsedSeconds, 0, 'f', 3);
     
     if (elapsedSeconds > 0) {
         double rate = outputSize / (elapsedSeconds * 1024);  // KB/s
-        stats += tr("Rate:           %.1f KB/s\n").arg(rate);
+        stats += tr("Rate:           %1 KB/s\n").arg(rate, 0, 'f', 1);
     }
     
     stats += tr("Timestamp:      %1\n").arg(QDateTime::currentDateTime().toString());
