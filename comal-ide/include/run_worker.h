@@ -6,10 +6,7 @@
 #include <memory>
 #include <atomic>
 #include <condition_variable>
-#include <cstdint>
-#include <deque>
 #include <mutex>
-#include <optional>
 #include "language_profile.h"
 #include "language_backend.h"
 
@@ -18,9 +15,12 @@ namespace comal::runtime { class Interpreter; }
 namespace comal::graphics { class Scene; }
 class QtIO;
 
+class ComalBackend;
+
 /// Worker thread that executes source through the selected language backend.
-/// Owns the Interpreter instance and its QtIO backend for COMAL mode.
-class RunWorker : public QThread, public IBackendExecutionControl, public IBackendConsoleInput {
+/// The backend controls the run (Stop, Break, breakpoints); the worker turns
+/// what it reports into signals for the GUI.
+class RunWorker : public QThread, private IBackendHost {
     Q_OBJECT
 
 public:
@@ -38,7 +38,7 @@ public:
     /// Set a single direct command to execute (call before start()).
     void setDirectCommand(const QString &command);
 
-    /// Set the source language for execution mode selection.
+    /// Set the source language; this picks the backend.
     void setLanguage(LanguageId language);
 
     /// Set the current program path (used by non-COMAL backends).
@@ -54,9 +54,9 @@ public:
     /// Use an external (persistent) graphics scene.
     void setGraphicsScene(comal::graphics::Scene* scene);
 
-    /// Access the QtIO backend (for signal/slot wiring).
-    /// The I/O backend of the interpreter that runs.
-    QtIO *io() const { return externalInterp_ ? externalIo_ : io_; }
+    /// The I/O of the COMAL interpreter that runs (for signal/slot wiring);
+    /// nullptr for other languages.
+    QtIO *io() const;
 
     /// Access the interpreter's graphics scene (for rendering after signals).
     const comal::graphics::Scene& graphicsScene() const;
@@ -143,53 +143,38 @@ protected:
     void run() override;
 
 private:
-    bool stopRequested() const override;
-    bool shouldPause(std::uint16_t programCounter, int sourceLine) override;
-    void waitUntilResumed(std::uint16_t programCounter,
-                          int sourceLine,
-                          const Z80DebugSnapshot& snapshot) override;
-    void resetZ80ExecutionState();
+    // IBackendHost, called on the worker thread.
+    void backendSuspended(int sourceLine) override;
+    void backendComalState(const QVariantList &variables, const QVariantList &frames) override;
+    void backendZ80State(const Z80DebugSnapshot &snapshot) override;
+    void backendOutput(const QString &text) override;
+    void backendKeyWanted() override;
+    void backendSceneChanged() override;
+
+    ComalBackend *comalBackend() const;
+    void prepareRun();
 
     // Z80 console output is batched: a full-screen program sends thousands of
     // single characters, and one GUI event for each would starve the GUI.
     void queueZ80Output(const QString &text);   // worker thread; waits when the buffer is full
     void flushZ80Output();                      // any thread
-    // IBackendConsoleInput, called on the worker thread by the Z80 backend.
-    bool keyAvailable() override;
-    std::optional<std::uint8_t> readKey() override;
 
-    std::unique_ptr<comal::runtime::Interpreter> interp_;
-    std::shared_ptr<comal::runtime::Interpreter> externalInterp_;
-    QtIO *externalIo_{nullptr};   // owned by externalInterp_
-    QtIO    *io_;       // owned by interp_ via setIO()
+    std::unique_ptr<ILanguageBackend> backend_;
+    LanguageId language_{LanguageId::Comal};
+    std::shared_ptr<comal::runtime::Interpreter> externalInterp_;   // kept for a new COMAL backend
+    QtIO *externalIo_{nullptr};
+    comal::graphics::Scene *scene_{nullptr};
     QString  source_;
     QString  directCmd_;
     QString  programPath_;
     QString  cpmDrivePath_;
     bool     cpmPrompt_{false};
     bool     cpm3_{false};
-    LanguageId language_{LanguageId::Comal};
     std::atomic<bool> sceneSignalPending_{false};
     std::atomic<bool> sceneSignalDirty_{false};
-    std::atomic<bool> z80StopRequested_{false};
-    std::atomic<bool> z80BreakRequested_{false};
-    std::atomic<bool> z80SingleStepRequested_{false};
-    mutable std::mutex z80DebugMutex_;
-    std::condition_variable z80DebugCv_;
-    std::vector<int> z80Breakpoints_;
-    bool z80Paused_{false};
-    bool z80AllowOneInstruction_{false};
-    std::deque<std::uint8_t> z80Keys_;   // guarded by z80DebugMutex_
+    std::atomic<bool> stopping_{false};
     QTimer *z80OutputTimer_;             // GUI thread, active while a Z80 program runs
     std::mutex z80OutputMutex_;
     std::condition_variable z80OutputCv_;
     QString z80Output_;                  // guarded by z80OutputMutex_
-    int z80PausedLine_{0};
-    std::uint16_t z80PausedAddress_{0};
-    std::optional<std::uint16_t> z80SkipBreakpointAddress_;
-
-    /// Get the active interpreter (external if set, otherwise default internal one).
-    comal::runtime::Interpreter* getInterp() const {
-        return externalInterp_ ? externalInterp_.get() : interp_.get();
-    }
 };

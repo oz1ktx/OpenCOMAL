@@ -534,7 +534,7 @@ void MainWindow::createPanels()
 
     // A line typed in the console terminal for COMAL INPUT
     connect(directCommand_, &DirectCommandPanel::inputEntered, this, [this](const QString &line) {
-        if (!worker_ || !worker_->isRunning())
+        if (!worker_ || !worker_->isRunning() || !worker_->io())
             return;
         if (worker_->isSuspended())
             stateLabel_->setText(tr("Paused"));   // Break was pressed during INPUT
@@ -596,8 +596,9 @@ void MainWindow::connectRunWorker()
     auto *io = worker_->io();
 
     // Only connect I/O signals if this is NOT the persistent I/O
-    // (persistent I/O signals are already connected in MainWindow constructor)
-    if (io != persistentIO_) {
+    // (persistent I/O signals are already connected in MainWindow constructor).
+    // Only COMAL runs have one.
+    if (io && io != persistentIO_) {
         // Output from the runtime → Direct Command panel
         connect(io, &QtIO::textOutput,
                 directCommand_, &DirectCommandPanel::appendOutput,

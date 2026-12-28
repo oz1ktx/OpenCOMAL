@@ -1,4 +1,4 @@
-#include "language_backend.h"
+#include "z80_backend.h"
 
 #include <filesystem>
 #include <fstream>
@@ -138,9 +138,8 @@ void test_assemble_source_and_run(const std::filesystem::path& dir)
     std::filesystem::copy_file(fixturePath, asmPath, std::filesystem::copy_options::overwrite_existing, copyEc);
     ASSERT_TRUE(!copyEc, "failed to copy hello_loop.asm fixture into temp directory");
 
-    Z80BackendStub backend;
+    Z80Backend backend;
     BackendRunContext ctx;
-    ctx.interpreter = nullptr;
     ctx.programPath = QString::fromStdString(asmPath.string());
 
     const BackendRunResult result = backend.run(ctx);
@@ -175,9 +174,8 @@ void test_hello_prints_four_times(const std::filesystem::path& dir)
 
     ASSERT_TRUE(writeComFile(comPath, program), "failed to write hello4.com test fixture");
 
-    Z80BackendStub backend;
+    Z80Backend backend;
     BackendRunContext ctx;
-    ctx.interpreter = nullptr;
     ctx.programPath = QString::fromStdString(comPath.string());
 
     const BackendRunResult result = backend.run(ctx);
@@ -197,9 +195,8 @@ void test_load_checked_in_com_and_execute()
         std::filesystem::path(OPENCOMAL_SOURCE_DIR) / "tests" / "assembly" / "demo.com";
     ASSERT_TRUE(std::filesystem::exists(comPath), "repository .COM fixture is missing");
 
-    Z80BackendStub backend;
+    Z80Backend backend;
     BackendRunContext ctx;
-    ctx.interpreter = nullptr;
     ctx.programPath = QString::fromStdString(comPath.string());
 
     const BackendRunResult result = backend.run(ctx);
@@ -225,9 +222,8 @@ void test_bdos_console_read_uses_input_provider(const std::filesystem::path& dir
     };
     ASSERT_TRUE(writeComFile(comPath, program), "failed to write console_read.com test fixture");
 
-    Z80BackendStub backend;
+    Z80Backend backend;
     BackendRunContext ctx;
-    ctx.interpreter = nullptr;
     ctx.programPath = QString::fromStdString(comPath.string());
     ctx.z80InputProvider = [] { return std::string("Q\r"); };
 
@@ -254,9 +250,8 @@ void test_assembly_breakpoint_hits_source_line(const std::filesystem::path& dir)
 
     BreakpointCaptureControl control(/* ld c,9 */ 7);
 
-    Z80BackendStub backend;
+    Z80Backend backend;
     BackendRunContext ctx;
-    ctx.interpreter = nullptr;
     ctx.programPath = QString::fromStdString(asmPath.string());
     ctx.executionControl = &control;
 
@@ -284,9 +279,8 @@ void test_assembly_prefers_editor_buffer_over_disk_file(const std::filesystem::p
     std::filesystem::copy_file(fixturePath, asmPath, std::filesystem::copy_options::overwrite_existing, copyEc);
     ASSERT_TRUE(!copyEc, "failed to copy hello_loop.asm fixture into temp directory");
 
-    Z80BackendStub backend;
+    Z80Backend backend;
     BackendRunContext ctx;
-    ctx.interpreter = nullptr;
     ctx.programPath = QString::fromStdString(asmPath.string());
     ctx.hasSourceText = true;
     ctx.source = R"(    ORG $0100
@@ -338,9 +332,8 @@ void test_assembly_single_step_reports_instruction_lines(const std::filesystem::
 
     StepCaptureControl control(3);
 
-    Z80BackendStub backend;
+    Z80Backend backend;
     BackendRunContext ctx;
-    ctx.interpreter = nullptr;
     ctx.programPath = QString::fromStdString(asmPath.string());
     ctx.executionControl = &control;
 
@@ -371,9 +364,8 @@ void test_console_input_echo_roundtrip(const std::filesystem::path& dir)
 
     ASSERT_TRUE(writeComFile(comPath, program), "failed to write echo_input.com test fixture");
 
-    Z80BackendStub backend;
+    Z80Backend backend;
     BackendRunContext ctx;
-    ctx.interpreter = nullptr;
     ctx.programPath = QString::fromStdString(comPath.string());
     ctx.directCommand = "Z";
 
@@ -457,9 +449,8 @@ void test_bdos_file_and_misc_functions(const std::filesystem::path& dir)
 
     ASSERT_TRUE(writeComFile(comPath, program), "failed to write bdos_file_ops.com test fixture");
 
-    Z80BackendStub backend;
+    Z80Backend backend;
     BackendRunContext ctx;
-    ctx.interpreter = nullptr;
     ctx.programPath = QString::fromStdString(comPath.string());
 
     const BackendRunResult result = backend.run(ctx);
@@ -529,9 +520,8 @@ void test_bdos_uses_mapped_drive_folder(const std::filesystem::path& dir)
 
     ASSERT_TRUE(writeComFile(comPath, program), "failed to write mapped-drive .com fixture");
 
-    Z80BackendStub backend;
+    Z80Backend backend;
     BackendRunContext ctx;
-    ctx.interpreter = nullptr;
     ctx.programPath = QString::fromStdString(comPath.string());
     ctx.cpmDrivePath = QString::fromStdString(driveDir.string());
 
@@ -610,9 +600,8 @@ void test_bdos_sequential_read_reports_eof(const std::filesystem::path& dir)
 
     ASSERT_TRUE(writeComFile(comPath, program), "failed to write bdos_eof_check.com test fixture");
 
-    Z80BackendStub backend;
+    Z80Backend backend;
     BackendRunContext ctx;
-    ctx.interpreter = nullptr;
     ctx.programPath = QString::fromStdString(comPath.string());
 
     const BackendRunResult result = backend.run(ctx);
@@ -1312,9 +1301,8 @@ void test_ide_context_reports_cpm3(const std::filesystem::path& dir)
                 }),
                 "failed to write version.com");
 
-    Z80BackendStub backend;
+    Z80Backend backend;
     BackendRunContext ctx;
-    ctx.interpreter = nullptr;
     ctx.programPath = QString::fromStdString(comPath.string());
     const BackendRunResult cpm22 = backend.run(ctx);
     ctx.cpm3 = true;

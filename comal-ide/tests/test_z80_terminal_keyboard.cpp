@@ -299,6 +299,44 @@ last:   db 27,"[1;1H",27,"[K",27,"[7m","DONE",0
         check(aligned, "bold text stays on the character grid");
     }
 
+    {
+        // Breakpoints and Continue in a Z80 program, as the IDE drives them.
+        QTemporaryDir dir;
+        const QString asmPath = dir.filePath(QStringLiteral("loop.asm"));
+        QFile::copy(QStringLiteral(OPENCOMAL_SOURCE_DIR "/tests/assembly/hello_loop.asm"), asmPath);
+        QFile file(asmPath);
+        check(file.open(QIODevice::ReadOnly), "read the loop program");
+        const QString source = QString::fromUtf8(file.readAll());
+
+        RunWorker worker;
+        QList<int> pauses;
+        int registerUpdates = 0;
+        QString output;
+        bool finished = false;
+        QObject::connect(&worker, &RunWorker::suspended, &worker, [&](int line) { pauses << line; }, Qt::QueuedConnection);
+        QObject::connect(&worker, &RunWorker::z80RegistersChanged, &worker, [&] { ++registerUpdates; }, Qt::QueuedConnection);
+        QObject::connect(&worker, &RunWorker::z80RuntimeOutput, &worker, [&](const QString& text) { output += text; },
+                         Qt::QueuedConnection);
+        QObject::connect(&worker, &RunWorker::finished, &worker, [&] { finished = true; }, Qt::QueuedConnection);
+        worker.setLanguage(LanguageId::Z80Assembly);
+        worker.setProgramPath(asmPath);
+        worker.setCpmDrivePath(dir.path());
+        worker.setSource(source);
+        worker.setBreakpoints({7});   // ld c,9 in the loop
+        worker.start();
+        check(waitFor([&] { return pauses.size() == 1; }) && pauses[0] == 7 && worker.isSuspended(),
+              "a breakpoint pauses the Z80 program at its line");
+        check(waitFor([&] { return registerUpdates == 1; }), "the pause reports the registers");
+        worker.requestContinue();
+        check(waitFor([&] { return pauses.size() == 2; }) && waitFor([&] { return output.count(QStringLiteral("Hello")) == 1; }),
+              "Continue runs once round the loop to the breakpoint");
+        worker.setBreakpoints({});
+        worker.requestContinue();
+        check(waitFor([&] { return finished; }) && output.count(QStringLiteral("Hello")) == 4,
+              "without breakpoints it runs to the end");
+        worker.wait(5000);
+    }
+
     std::cout << (gFailed == 0 ? "All passed\n" : "Some tests FAILED\n");
     return gFailed == 0 ? 0 : 1;
 }

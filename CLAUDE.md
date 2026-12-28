@@ -36,7 +36,7 @@ bash tests/run_tests.sh                               # COMAL program tests only
 | `libcomal-graphics/` | 13 DRAW commands, scene model. |
 | `libcomal-sound/` | TONE and PLAY: one `Player` per process, FluidSynth for tunes (ABC notation subset) and its audio output, TONE samples mixed in by `Player::render()`. See its README. `COMAL_FLUID_AUDIO_DRIVER=none` plays silently in real time (tests). |
 | `comal-lsp/` | LSP server for COMAL. |
-| `comal-ide/` | Qt6 IDE: `main_window.cpp`, `code_editor_panel.cpp`, `run_worker.cpp`, `language_backend.cpp`/`language_profile.h` (picks the COMAL or Z80 backend), `debug_adapter.cpp`, `assembly_output_panel.cpp`, `direct_command_panel.cpp` (console, uses qtermwidget). |
+| `comal-ide/` | Qt6 IDE: `main_window.cpp`, `code_editor_panel.cpp`, `run_worker.cpp` (runs a backend on a thread, forwards Stop/Break/Continue to it), `language_backend.h` (`ILanguageBackend`, `IBackendHost`) with `comal_backend.cpp` and `z80_backend.cpp` (each owns its execution control; plan in `docs/IDE_BACKENDS.md`), `assembly_output_panel.cpp`, `direct_command_panel.cpp` (console, uses qtermwidget). |
 | `third_party/` | Git submodules: `Z80`, `Zeta`, `sjasmplus`. Do not edit them. |
 | `tests/` | `programs/` (numbered `.lst`), `programs-nonum/`, `assembly/` (`.asm` + `demo.com`), `cpm/` (original CP/M binaries), `run_tests.sh`. |
 
@@ -74,7 +74,7 @@ bash tests/run_tests.sh                               # COMAL program tests only
   (17/18) returns one directory entry per 16K extent. The DPB (2K blocks, 8 MB, 1024 entries) and the allocation vector
   are kept at `F010h`/`F100h`, above the BDOS entry. The `cpm_*` CTests and `tests/cpm/README.md` show what runs.
 - Console input is `IConsoleInput` (`keyAvailable()` non-blocking, `readKey()` blocking, `nullopt` ends
-  the run). In the IDE, `RunWorker` implements it with a key queue filled from the console terminal
+  the run). In the IDE, `Z80Backend` implements it with a key queue filled from the console terminal
   (`DirectCommandPanel::programKeys`, from QTermWidget's `sendData` in teletype mode, so there is no local echo; BDOS echoes).
   The old `consoleInput` string and `consoleInputProvider` are adapted to it for tests and headless callers.
 - The console terminal (qtermwidget) interprets VT100/ANSI codes. While a Z80 program runs it is at least 80x24, a bare LF is not

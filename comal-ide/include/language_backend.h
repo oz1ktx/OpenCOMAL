@@ -3,13 +3,14 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <QByteArray>
 #include <QString>
+#include <QVariantList>
 #include <string>
 #include <vector>
 #include "comal_cpm_backend.h"
 #include "language_profile.h"
 
-namespace comal::runtime { class Interpreter; }
 
 using DiagnosticSeverity = comal::cpm::DiagnosticSeverity;
 using AssemblerDiagnostic = comal::cpm::AssemblerDiagnostic;
@@ -23,17 +24,17 @@ using IBackendExecutionControl = comal::cpm::IExecutionControl;
 using IBackendConsoleInput = comal::cpm::IConsoleInput;
 
 struct BackendRunContext {
-    comal::runtime::Interpreter *interpreter;
     QString source;
     bool hasSourceText{false};
     QString directCommand;
     QString programPath;
     QString cpmDrivePath;
+    /// Headless Z80 runs (tests): console input as a string provider. In the
+    /// IDE the Z80 backend reads keys given to provideKeys().
     std::function<std::string()> z80InputProvider;
-    std::function<void(const QString&)> z80OutputSink;
+    /// Headless Z80 runs (tests): breakpoint control. In the IDE the Z80
+    /// backend controls the run itself.
     IBackendExecutionControl *executionControl{nullptr};
-    /// Key-by-key console for Z80 programs; when set it replaces z80InputProvider.
-    IBackendConsoleInput *z80ConsoleInput{nullptr};
     /// Start the CP/M command prompt instead of programPath.
     bool cpmPrompt{false};
     /// Report CP/M 3.1 (BDOS 12) instead of 2.2, for programs that require CP/M 3.
@@ -45,7 +46,6 @@ struct BackendRunResult {
     bool finished{true};
     QString errorMessage;
     int errorLine{0};
-    
     // Assembly phase results (Z80 only)
     bool assemblyAttempted{false};
     bool assemblyOk{false};
@@ -54,25 +54,52 @@ struct BackendRunResult {
     double assemblyElapsedSeconds{0.0};
     QString assemblyConsoleOutput;  // Raw stdout/stderr from sjasmplus
     std::vector<AssemblerDiagnostic> assemblyDiagnostics;
-    
-    // Z80 runtime output (BDOS function 9 print)
+    // Z80 runtime output, when no host takes it as it comes (headless runs)
     QString z80RuntimeOutput;
 };
 
+/// What a backend reports while it runs. Called on the thread that runs the
+/// backend; implemented by RunWorker.
+class IBackendHost {
+public:
+    virtual ~IBackendHost() = default;
+    /// Execution paused at @p sourceLine (0 if unknown).
+    virtual void backendSuspended(int sourceLine) = 0;
+    /// COMAL debug state at a pause.
+    virtual void backendComalState(const QVariantList &variables, const QVariantList &frames) = 0;
+    /// Z80 debug state at a pause.
+    virtual void backendZ80State(const Z80DebugSnapshot &snapshot) = 0;
+    /// Console output that does not go through QtIO (Z80).
+    virtual void backendOutput(const QString &text) = 0;
+    /// The program waits for a key and none is queued (Z80).
+    virtual void backendKeyWanted() = 0;
+    /// The graphics scene changed (COMAL DRAW).
+    virtual void backendSceneChanged() = 0;
+};
+
+/// Runs programs of one language and controls a run. run() executes on a
+/// worker thread; the control functions are called from the GUI thread while
+/// it runs, or before it starts.
 class ILanguageBackend {
 public:
     virtual ~ILanguageBackend() = default;
     virtual BackendRunResult run(const BackendRunContext &ctx) = 0;
-};
 
-class ComalBackendAdapter final : public ILanguageBackend {
-public:
-    BackendRunResult run(const BackendRunContext &ctx) override;
-};
+    void setHost(IBackendHost *host) { host_ = host; }
 
-class Z80BackendStub final : public ILanguageBackend {
-public:
-    BackendRunResult run(const BackendRunContext &ctx) override;
+    /// A new run is about to start: forget a Stop or Break of the last one.
+    virtual void prepareRun() {}
+    virtual void requestStop() {}
+    virtual void requestBreak() {}
+    virtual void requestContinue() {}
+    virtual void setSingleStep(bool /*enable*/) {}
+    virtual void setBreakpoints(const std::vector<int> & /*lines*/) {}
+    virtual bool isSuspended() const { return false; }
+    /// Keys typed in the console, for a backend that reads keys (Z80).
+    virtual void provideKeys(const QByteArray & /*keys*/) {}
+
+protected:
+    IBackendHost *host_{nullptr};
 };
 
 /// Factory for creating language backends based on language ID.

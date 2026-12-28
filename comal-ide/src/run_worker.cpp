@@ -1,18 +1,12 @@
 #include "run_worker.h"
 
-#include "comal_sound.h"
-#include "qt_io.h"
-#include "language_backend.h"
-#include "comal_interpreter.h"
-#include "comal_error.h"
+#include "comal_backend.h"
 #include "comal_scene_model.h"
+#include "qt_io.h"
 #include <QTimer>
 #include <QVariantMap>
-#include <algorithm>
 #include <cctype>
 #include <utility>
-
-using namespace comal::runtime;
 
 namespace {
 
@@ -99,8 +93,6 @@ QVariantList makeDisassemblyRows(const Z80DebugSnapshot& snapshot)
 
 RunWorker::RunWorker(QObject *parent)
     : QThread(parent)
-    , interp_(std::make_unique<Interpreter>())
-    , io_(new QtIO)          // will be owned by Interpreter via unique_ptr
     , z80OutputTimer_(new QTimer(this))
 {
     z80OutputTimer_->setInterval(kZ80OutputIntervalMs);
@@ -110,46 +102,7 @@ RunWorker::RunWorker(QObject *parent)
             z80OutputTimer_->start();
     });
     connect(this, &QThread::finished, z80OutputTimer_, &QTimer::stop);
-
-    // Hand the QtIO to the internal interpreter (transfers ownership)
-    interp_->setIO(std::unique_ptr<IOInterface>(io_));
-
-    // Scene-change callback: coalesced signal to prevent render flooding.
-    interp_->setSceneChangedCallback([this]() {
-        queueSceneChanged();
-    });
-
-    // Suspended callback: emitted when the interpreter pauses (BREAK/step)
-    interp_->setSuspendCallback([this]() {
-        int line = 0;
-        if (getInterp()->curline)
-            line = getInterp()->curline->lineNumber();
-        emit suspended(line);
-
-        // Collect variables for debug panel
-        auto vars = getInterp()->getVariables();
-        QVariantList varList;
-        for (const auto& var : vars) {
-            QVariantMap varMap;
-            varMap["name"] = QString::fromStdString(var.name);
-            varMap["type"] = QString::fromStdString(var.type);
-            varMap["value"] = QString::fromStdString(var.value);
-            varMap["scope"] = QString::fromStdString(var.scope);
-            varList.append(varMap);
-        }
-        emit variablesChanged(varList);
-
-        // Collect call stack for debug panel
-        auto stack = getInterp()->getCallStack();
-        QVariantList stackList;
-        for (const auto &frame : stack) {
-            QVariantMap frameMap;
-            frameMap["name"] = QString::fromStdString(frame.name);
-            frameMap["line"] = frame.line;
-            stackList.append(frameMap);
-        }
-        emit callStackChanged(stackList);
-    });
+    setLanguage(LanguageId::Comal);
 }
 
 RunWorker::~RunWorker()
@@ -160,15 +113,57 @@ RunWorker::~RunWorker()
     }
 }
 
+ComalBackend *RunWorker::comalBackend() const
+{
+    return language_ == LanguageId::Comal ? static_cast<ComalBackend *>(backend_.get()) : nullptr;
+}
+
+void RunWorker::setLanguage(LanguageId language)
+{
+    if (backend_ && language == language_) {
+        return;
+    }
+    language_ = language;
+    backend_ = BackendFactory::createBackend(language);
+    if (!backend_) {
+        return;
+    }
+    backend_->setHost(this);
+    if (ComalBackend *comal = comalBackend()) {
+        if (externalInterp_)
+            comal->setExternalInterpreter(externalInterp_, externalIo_);
+        if (scene_)
+            comal->setGraphicsScene(scene_);
+    }
+}
+
 void RunWorker::setExternalInterpreter(std::shared_ptr<comal::runtime::Interpreter> interp, QtIO *io)
 {
-    externalInterp_ = interp;
+    externalInterp_ = std::move(interp);
     externalIo_ = io;
-    if (externalInterp_) {
-        externalInterp_->setSceneChangedCallback([this]() {
-            queueSceneChanged();
-        });
-    }
+    if (ComalBackend *comal = comalBackend())
+        comal->setExternalInterpreter(externalInterp_, externalIo_);
+}
+
+void RunWorker::setGraphicsScene(comal::graphics::Scene* scene)
+{
+    scene_ = scene;
+    if (ComalBackend *comal = comalBackend())
+        comal->setGraphicsScene(scene);
+}
+
+QtIO *RunWorker::io() const
+{
+    const ComalBackend *comal = comalBackend();
+    return comal ? comal->io() : nullptr;
+}
+
+const comal::graphics::Scene& RunWorker::graphicsScene() const
+{
+    if (const ComalBackend *comal = comalBackend())
+        return comal->graphicsScene();
+    static const comal::graphics::Scene empty;
+    return scene_ ? *scene_ : empty;
 }
 
 void RunWorker::queueSceneChanged()
@@ -189,31 +184,27 @@ void RunWorker::onSceneRendered()
     sceneSignalPending_.store(false, std::memory_order_release);
 }
 
+void RunWorker::prepareRun()
+{
+    stopping_.store(false, std::memory_order_release);
+    if (backend_)
+        backend_->prepareRun();
+    sceneSignalPending_.store(false, std::memory_order_release);
+    sceneSignalDirty_.store(false, std::memory_order_release);
+}
+
 void RunWorker::setSource(const QString &source)
 {
     source_ = source;
     directCmd_.clear();
-    resetZ80ExecutionState();
-    sceneSignalPending_.store(false, std::memory_order_release);
-    sceneSignalDirty_.store(false, std::memory_order_release);
+    prepareRun();
 }
 
 void RunWorker::setDirectCommand(const QString &command)
 {
     directCmd_ = command;
     source_.clear();
-    // The interpreter is reused: forget a Stop or Break of the last command.
-    getInterp()->interrupt().reset();
-    getInterp()->resume();
-    io()->resetInput();
-    resetZ80ExecutionState();
-    sceneSignalPending_.store(false, std::memory_order_release);
-    sceneSignalDirty_.store(false, std::memory_order_release);
-}
-
-void RunWorker::setLanguage(LanguageId language)
-{
-    language_ = language;
+    prepareRun();
 }
 
 void RunWorker::setProgramPath(const QString &programPath)
@@ -226,54 +217,57 @@ void RunWorker::setCpmDrivePath(const QString &cpmDrivePath)
     cpmDrivePath_ = cpmDrivePath;
 }
 
-void RunWorker::setGraphicsScene(comal::graphics::Scene* scene)
-{
-    getInterp()->setGraphicsScene(scene);
-}
-
 void RunWorker::requestStop()
 {
-    if (language_ == LanguageId::Z80Assembly) {
-        z80StopRequested_.store(true, std::memory_order_release);
-        {
-            std::lock_guard<std::mutex> lock(z80DebugMutex_);
-            z80Paused_ = false;
-        }
-        z80DebugCv_.notify_all();
-        {
-            std::lock_guard<std::mutex> lock(z80OutputMutex_);
-        }
-        z80OutputCv_.notify_all();
-        return;
+    stopping_.store(true, std::memory_order_release);
+    if (backend_)
+        backend_->requestStop();
+    {
+        std::lock_guard<std::mutex> lock(z80OutputMutex_);
     }
+    z80OutputCv_.notify_all();   // a program waiting to print must see the stop
+}
 
-    // If we're in single-step mode, stop stepping so we don't re-enter suspend.
-    getInterp()->setSingleStep(false);
+void RunWorker::requestBreak()
+{
+    if (backend_)
+        backend_->requestBreak();
+}
 
-    // Ensure we wake up if suspended (break mode) so the interrupt can be processed.
-    getInterp()->resume();
-    getInterp()->interrupt().request();
-    io()->cancelInput();   // ends INPUT
-    if (auto* player = comal::sound::Player::existing())
-        player->stop();    // also PLAY ... NOWAIT
+void RunWorker::requestContinue()
+{
+    if (backend_)
+        backend_->requestContinue();
+}
+
+void RunWorker::setSingleStep(bool enable)
+{
+    if (backend_)
+        backend_->setSingleStep(enable);
+}
+
+void RunWorker::setBreakpoints(const std::vector<int> &lines)
+{
+    if (backend_)
+        backend_->setBreakpoints(lines);
+}
+
+bool RunWorker::isSuspended() const
+{
+    return backend_ && backend_->isSuspended();
 }
 
 void RunWorker::provideZ80Keys(const QByteArray &keys)
 {
-    {
-        std::lock_guard<std::mutex> lock(z80DebugMutex_);
-        for (const char ch : keys) {
-            z80Keys_.push_back(static_cast<std::uint8_t>(ch));
-        }
-    }
-    z80DebugCv_.notify_all();
+    if (backend_)
+        backend_->provideKeys(keys);
 }
 
 void RunWorker::queueZ80Output(const QString &text)
 {
     std::unique_lock<std::mutex> lock(z80OutputMutex_);
     z80OutputCv_.wait(lock, [this] {
-        return z80Output_.size() < kZ80OutputBufferSize || z80StopRequested_.load(std::memory_order_acquire);
+        return z80Output_.size() < kZ80OutputBufferSize || stopping_.load(std::memory_order_acquire);
     });
     z80Output_ += text;
 }
@@ -292,80 +286,9 @@ void RunWorker::flushZ80Output()
     z80OutputCv_.notify_all();
 }
 
-void RunWorker::requestBreak()
-{
-    if (language_ == LanguageId::Z80Assembly) {
-        z80BreakRequested_.store(true, std::memory_order_release);
-        return;
-    }
-
-    // Request a cooperative pause before the next statement. An INPUT that
-    // is waiting for the user is completed first.
-    getInterp()->suspend();
-}
-
-void RunWorker::requestContinue()
-{
-    if (language_ == LanguageId::Z80Assembly) {
-        {
-            std::lock_guard<std::mutex> lock(z80DebugMutex_);
-            if (!z80Paused_) {
-                return;
-            }
-            z80Paused_ = false;
-            z80AllowOneInstruction_ = true;
-        }
-        z80DebugCv_.notify_all();
-        return;
-    }
-
-    getInterp()->resume();
-}
-
-void RunWorker::setSingleStep(bool enable)
-{
-    if (language_ == LanguageId::Z80Assembly) {
-        z80SingleStepRequested_.store(enable, std::memory_order_release);
-        return;
-    }
-
-    getInterp()->setSingleStep(enable);
-}
-
-void RunWorker::setBreakpoints(const std::vector<int> &lines)
-{
-    if (language_ == LanguageId::Z80Assembly) {
-        std::lock_guard<std::mutex> lock(z80DebugMutex_);
-        z80Breakpoints_ = lines;
-        std::sort(z80Breakpoints_.begin(), z80Breakpoints_.end());
-        z80Breakpoints_.erase(std::unique(z80Breakpoints_.begin(), z80Breakpoints_.end()),
-                              z80Breakpoints_.end());
-        return;
-    }
-
-    getInterp()->setBreakpoints(lines);
-}
-
-bool RunWorker::isSuspended() const
-{
-    if (language_ == LanguageId::Z80Assembly) {
-        std::lock_guard<std::mutex> lock(z80DebugMutex_);
-        return z80Paused_;
-    }
-
-    return getInterp()->isSuspended();
-}
-
-const comal::graphics::Scene& RunWorker::graphicsScene() const
-{
-    return getInterp()->graphicsScene();
-}
-
 void RunWorker::run()
 {
-    // Create backend using the factory based on language ID
-    const auto backend = BackendFactory::createBackend(language_);
-    if (!backend) {
+    if (!backend_) {
         emit errorOccurred("Unsupported language selected.", 0);
         return;
     }
@@ -377,13 +300,15 @@ void RunWorker::run()
         emit assemblyStarted(programPath_);
     }
 
-    const BackendRunResult result = backend->run(
-        BackendRunContext{getInterp(), source_, true, directCmd_, programPath_, cpmDrivePath_,
-                          {},
-                          [this](const QString& output) { queueZ80Output(output); },
-                          language_ == LanguageId::Z80Assembly ? this : nullptr,
-                          language_ == LanguageId::Z80Assembly ? this : nullptr,
-                          cpmPrompt_, cpm3_});
+    BackendRunContext ctx;
+    ctx.source = source_;
+    ctx.hasSourceText = true;
+    ctx.directCommand = directCmd_;
+    ctx.programPath = programPath_;
+    ctx.cpmDrivePath = cpmDrivePath_;
+    ctx.cpmPrompt = cpmPrompt_;
+    ctx.cpm3 = cpm3_;
+    const BackendRunResult result = backend_->run(ctx);
 
     flushZ80Output();   // everything the program printed comes before finished()
 
@@ -401,131 +326,48 @@ void RunWorker::run()
         }
     }
 
-    if (result.finished) {
-        // Emit Z80 runtime output if present
-        if (!result.z80RuntimeOutput.isEmpty()) {
-            emit z80RuntimeOutput(result.z80RuntimeOutput);
-        }
-        emit finished();
-        return;
-    }
-
-    if (!result.ok) {
-        emit errorOccurred(result.errorMessage, result.errorLine);
-        return;
-    }
-
-    // Emit Z80 runtime output if present
     if (!result.z80RuntimeOutput.isEmpty()) {
         emit z80RuntimeOutput(result.z80RuntimeOutput);
     }
-
+    if (!result.finished && !result.ok) {
+        emit errorOccurred(result.errorMessage, result.errorLine);
+        return;
+    }
     emit finished();
 }
 
-bool RunWorker::stopRequested() const
+void RunWorker::backendSuspended(int sourceLine)
 {
-    return z80StopRequested_.load(std::memory_order_acquire);
-}
-
-bool RunWorker::shouldPause(std::uint16_t programCounter, int sourceLine)
-{
-    std::lock_guard<std::mutex> lock(z80DebugMutex_);
-
-    if (z80AllowOneInstruction_) {
-        z80AllowOneInstruction_ = false;
-        z80SkipBreakpointAddress_ = std::nullopt;
-        return false;
-    }
-
-    if (z80BreakRequested_.exchange(false, std::memory_order_acq_rel)) {
-        return true;
-    }
-
-    if (z80SingleStepRequested_.load(std::memory_order_acquire)) {
-        return true;
-    }
-
-    if (sourceLine <= 0) {
-        return false;
-    }
-
-    if (z80SkipBreakpointAddress_ && *z80SkipBreakpointAddress_ == programCounter) {
-        z80SkipBreakpointAddress_ = std::nullopt;
-        return false;
-    }
-    z80SkipBreakpointAddress_ = std::nullopt;
-
-    return std::binary_search(z80Breakpoints_.begin(), z80Breakpoints_.end(), sourceLine);
-}
-
-void RunWorker::waitUntilResumed(std::uint16_t programCounter,
-                                 int sourceLine,
-                                 const Z80DebugSnapshot& snapshot)
-{
-    {
-        std::unique_lock<std::mutex> lock(z80DebugMutex_);
-        z80Paused_ = true;
-        z80PausedAddress_ = programCounter;
-        z80PausedLine_ = sourceLine;
-        z80AllowOneInstruction_ = false;
-    }
-
     emit suspended(sourceLine);
+}
+
+void RunWorker::backendComalState(const QVariantList &variables, const QVariantList &frames)
+{
+    emit variablesChanged(variables);
+    emit callStackChanged(frames);
+}
+
+void RunWorker::backendZ80State(const Z80DebugSnapshot &snapshot)
+{
     emit variablesChanged({});
     emit callStackChanged({});
     emit z80RegistersChanged(makeRegisterList(snapshot));
     emit z80FlagsChanged(makeFlagList(snapshot));
     emit z80MemoryChanged(makeMemoryRows(snapshot));
     emit z80DisassemblyChanged(makeDisassemblyRows(snapshot));
-
-    std::unique_lock<std::mutex> lock(z80DebugMutex_);
-    z80DebugCv_.wait(lock, [this] {
-        return !z80Paused_ || z80StopRequested_.load(std::memory_order_acquire);
-    });
-    if (!z80StopRequested_.load(std::memory_order_acquire)) {
-        z80SkipBreakpointAddress_ = z80PausedAddress_;
-    }
 }
 
-void RunWorker::resetZ80ExecutionState()
+void RunWorker::backendOutput(const QString &text)
 {
-    z80StopRequested_.store(false, std::memory_order_release);
-    z80BreakRequested_.store(false, std::memory_order_release);
-    z80SingleStepRequested_.store(false, std::memory_order_release);
-    {
-        std::lock_guard<std::mutex> lock(z80DebugMutex_);
-        z80Paused_ = false;
-        z80AllowOneInstruction_ = false;
-        z80PausedLine_ = 0;
-        z80PausedAddress_ = 0;
-        z80SkipBreakpointAddress_ = std::nullopt;
-        z80Keys_.clear();
-    }
-    z80DebugCv_.notify_all();
+    queueZ80Output(text);
 }
 
-bool RunWorker::keyAvailable()
+void RunWorker::backendKeyWanted()
 {
-    std::lock_guard<std::mutex> lock(z80DebugMutex_);
-    return !z80Keys_.empty();
+    emit z80InputRequested();
 }
 
-std::optional<std::uint8_t> RunWorker::readKey()
+void RunWorker::backendSceneChanged()
 {
-    std::unique_lock<std::mutex> lock(z80DebugMutex_);
-    if (z80Keys_.empty()) {
-        lock.unlock();
-        emit z80InputRequested();
-        lock.lock();
-    }
-    z80DebugCv_.wait(lock, [this] {
-        return !z80Keys_.empty() || z80StopRequested_.load(std::memory_order_acquire);
-    });
-    if (z80StopRequested_.load(std::memory_order_acquire)) {
-        return std::nullopt;   // ends the run
-    }
-    const std::uint8_t key = z80Keys_.front();
-    z80Keys_.pop_front();
-    return key;
+    queueSceneChanged();
 }

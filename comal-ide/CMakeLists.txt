@@ -51,13 +51,14 @@ add_executable(comal-ide
     src/terminal_line_editor.cpp
     src/graphics_panel.cpp
     src/debug_panel.cpp
-    src/debug_adapter.cpp
     src/file_browser_panel.cpp
     src/help_panel.cpp
     src/assembly_output_panel.cpp
     src/qt_io.cpp
     src/run_worker.cpp
     src/language_backend.cpp
+    src/comal_backend.cpp
+    src/z80_backend.cpp
     src/qsci_lexer_comal.cpp
     src/settings_dialog.cpp
     include/main_window.h
@@ -67,7 +68,6 @@ add_executable(comal-ide
     include/terminal_line_editor.h
     include/graphics_panel.h
     include/debug_panel.h
-    include/debug_adapter.h
     include/file_browser_panel.h
     include/help_panel.h
     include/assembly_output_panel.h
@@ -107,7 +107,7 @@ add_test(
 
 add_executable(test_z80_backend_bdos
     tests/test_z80_backend_bdos.cpp
-    src/language_backend.cpp
+    src/z80_backend.cpp
 )
 target_include_directories(test_z80_backend_bdos PRIVATE
     include
@@ -134,6 +134,8 @@ add_executable(test_z80_terminal_keyboard
     src/terminal_line_editor.cpp
     src/run_worker.cpp
     src/language_backend.cpp
+    src/comal_backend.cpp
+    src/z80_backend.cpp
     src/qt_io.cpp
     include/direct_command_panel.h
     include/terminal_line_editor.h
@@ -167,6 +169,8 @@ add_executable(test_comal_terminal_input
     src/terminal_line_editor.cpp
     src/run_worker.cpp
     src/language_backend.cpp
+    src/comal_backend.cpp
+    src/z80_backend.cpp
     src/qt_io.cpp
     include/direct_command_panel.h
     include/terminal_line_editor.h

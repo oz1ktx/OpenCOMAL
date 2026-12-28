@@ -10,7 +10,7 @@ Qt6 graphical IDE for writing, running, and debugging COMAL programs.
 - **Live LSP diagnostics** — parse errors shown inline in the editor as you type (via embedded `comal-lsp`)
 - **Graphics panel** — renders `DRAW` output from running programs
 - **Direct command panel** — a console terminal with a `> ` prompt for direct commands (Up/Down recall earlier ones); a program's definitions are retained between commands
-- **Console terminal** — the Direct command panel's output is a terminal (qtermwidget). While a Z80/CP/M program runs, the terminal itself is the keyboard: keys go straight to the program through `RunWorker` (an `IConsoleInput`). COMAL `INPUT` and direct commands are typed in the terminal too, at the cursor, and can be edited (`TerminalLineEditor`)
+- **Console terminal** — the Direct command panel's output is a terminal (qtermwidget). While a Z80/CP/M program runs, the terminal itself is the keyboard: keys go straight to the program through `RunWorker` to `Z80Backend` (an `IConsoleInput`). COMAL `INPUT` and direct commands are typed in the terminal too, at the cursor, and can be edited (`TerminalLineEditor`)
 - **File browser panel** — navigate and open `.lst` files
 - **Debug panel** — breakpoints, step, variable inspection; Z80 register/memory/disassembly view for assembly programs
 - **Assembly output panel** — assembles Z80 `.asm` source via `sjasmplus` and runs the resulting `.COM` file
