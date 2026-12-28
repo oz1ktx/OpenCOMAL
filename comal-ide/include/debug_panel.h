@@ -1,15 +1,17 @@
 #pragma once
 
+#include <QHash>
+#include <QVector>
 #include <QWidget>
 
-#include "language_profile.h"
-#include <QVariantList>
-#include <QVector>
+#include "debug_state.h"
 
 class QTreeWidget;
 class QTabWidget;
 
-// Debug panel: variable watch, call stack, breakpoints.
+/// Debug panel: one tab per table of the running backend's debug state
+/// (COMAL variables and call stack, Z80 registers, memory...), and the
+/// editor's breakpoints.
 class DebugPanel : public QWidget {
     Q_OBJECT
 
@@ -17,30 +19,22 @@ public:
     explicit DebugPanel(QWidget *parent = nullptr);
 
 public slots:
-    void updateVariables(const QVariantList &variables);
-    void updateCallStack(const QVariantList &frames);
+    /// Show these tables, empty (a backend's layout). Others go away.
+    void showTables(const DebugState &layout);
+    /// Fill the tables with the state at a pause.
+    void updateTables(const DebugState &state);
+    /// Empty all tables.
+    void clearTables();
     void updateBreakpoints(const QString &filePath, const QVector<int> &lines);
-    void updateRegisters(const QVariantList &registers);
-    void updateFlags(const QVariantList &flags);
-    void updateMemory(const QVariantList &memoryRows);
-    void updateDisassembly(const QVariantList &lines);
-    void clearZ80State();
-
-    /// Show the tabs that apply to @p language: variables and the call stack
-    /// for COMAL, registers, flags, memory and disassembly for Z80.
-    void setLanguage(LanguageId language);
 
 signals:
-    /// Emitted when a call-stack frame is activated (double-clicked).
-    void frameActivated(int lineNumber);
+    /// A row with a source line was activated (double-clicked).
+    void lineActivated(int lineNumber);
 
 private:
+    QTreeWidget *tableTree(const DebugTable &table);   // finds or adds the tab
+
     QTabWidget  *tabs_;
-    QTreeWidget *variables_;
-    QTreeWidget *callStack_;
     QTreeWidget *breakpoints_;
-    QTreeWidget *registers_;
-    QTreeWidget *flags_;
-    QTreeWidget *memory_;
-    QTreeWidget *disassembly_;
+    QHash<QString, QTreeWidget *> tables_;   // by title
 };

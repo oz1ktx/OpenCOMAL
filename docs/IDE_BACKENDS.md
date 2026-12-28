@@ -62,7 +62,11 @@ Each step is committed on its own with all tests passing.
    `QtIO` and implements stop/break/continue/step/breakpoints on it. `Z80Backend` (`z80_backend.cpp`) owns the
    pause/step/breakpoint state machine and the key queue. `RunWorker` forwards control calls to the backend
    and implements `IBackendHost`; it no longer creates an interpreter for Z80 runs.
-2. **Generic debug tables**, replacing the seven fixed tabs and the four formatting helpers.
+2. **Generic debug tables.** ✅ A backend describes its debug state as `DebugTable`s (`debug_state.h`): title,
+   columns, rows, optional source line per row and a current row. `ComalBackend::debugLayout()` and
+   `Z80Backend::debugLayout()` give the empty tables, shown when the language changes; at a pause the
+   backend fills them and `RunWorker::debugStateChanged` carries them to `DebugPanel::updateTables`. The
+   panel builds its tabs from them; only Breakpoints, which comes from the editor, is fixed.
 3. **One console path**, chosen by the backend's console mode (line or key).
 4. **UI contributions per backend**: actions, docks, settings page, help. CP/M settings leave COMAL runs.
 5. **Merge `onRun` and `startSingleStepRun`.**

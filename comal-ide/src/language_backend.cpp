@@ -14,3 +14,15 @@ std::unique_ptr<ILanguageBackend> BackendFactory::createBackend(LanguageId langu
         return nullptr;
     }
 }
+
+DebugState BackendFactory::debugLayout(LanguageId language)
+{
+    switch (language) {
+    case LanguageId::Comal:
+        return ComalBackend::debugLayout();
+    case LanguageId::Z80Assembly:
+        return Z80Backend::debugLayout();
+    default:
+        return {};
+    }
+}

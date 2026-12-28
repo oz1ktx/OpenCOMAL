@@ -314,7 +314,11 @@ last:   db 27,"[1;1H",27,"[K",27,"[7m","DONE",0
         QString output;
         bool finished = false;
         QObject::connect(&worker, &RunWorker::suspended, &worker, [&](int line) { pauses << line; }, Qt::QueuedConnection);
-        QObject::connect(&worker, &RunWorker::z80RegistersChanged, &worker, [&] { ++registerUpdates; }, Qt::QueuedConnection);
+        QObject::connect(&worker, &RunWorker::debugStateChanged, &worker, [&](const DebugState& state) {
+            if (!state.isEmpty() && state[0].title == QStringLiteral("Registers") && !state[0].rows.isEmpty()
+                && state.size() == 4 && state[3].currentRow >= 0)
+                ++registerUpdates;
+        }, Qt::QueuedConnection);
         QObject::connect(&worker, &RunWorker::z80RuntimeOutput, &worker, [&](const QString& text) { output += text; },
                          Qt::QueuedConnection);
         QObject::connect(&worker, &RunWorker::finished, &worker, [&] { finished = true; }, Qt::QueuedConnection);
@@ -326,7 +330,7 @@ last:   db 27,"[1;1H",27,"[K",27,"[7m","DONE",0
         worker.start();
         check(waitFor([&] { return pauses.size() == 1; }) && pauses[0] == 7 && worker.isSuspended(),
               "a breakpoint pauses the Z80 program at its line");
-        check(waitFor([&] { return registerUpdates == 1; }), "the pause reports the registers");
+        check(waitFor([&] { return registerUpdates == 1; }), "the pause reports registers and the current instruction");
         worker.requestContinue();
         check(waitFor([&] { return pauses.size() == 2; }) && waitFor([&] { return output.count(QStringLiteral("Hello")) == 1; }),
               "Continue runs once round the loop to the breakpoint");

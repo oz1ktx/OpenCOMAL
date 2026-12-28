@@ -1,6 +1,73 @@
 #include "z80_backend.h"
 
+#include <QObject>
+
 #include <algorithm>
+#include <cctype>
+
+namespace {
+
+QString hex(std::uint16_t value, int width)
+{
+    return QStringLiteral("%1").arg(value, width, 16, QChar('0')).toUpper();
+}
+
+} // namespace
+
+DebugState Z80Backend::debugLayout()
+{
+    return {
+        {QObject::tr("Registers"), {QObject::tr("Register"), QObject::tr("Value")}},
+        {QObject::tr("Flags"), {QObject::tr("Flag"), QObject::tr("Value")}},
+        {QObject::tr("Memory"), {QObject::tr("Address"), QObject::tr("Hex"), QObject::tr("ASCII")}},
+        {QObject::tr("Disassembly"), {QObject::tr("Address"), QObject::tr("Bytes"), QObject::tr("Instruction"),
+                                      QObject::tr("Source")}},
+    };
+}
+
+DebugState Z80Backend::debugState(const Z80DebugSnapshot &snapshot)
+{
+    DebugState state = debugLayout();
+
+    DebugTable &registers = state[0];
+    for (const Z80DebugRegister &reg : snapshot.registers) {
+        registers.rows.append({QString::fromStdString(reg.name), hex(reg.value, reg.width) + 'h'});
+    }
+
+    DebugTable &flags = state[1];
+    for (const Z80DebugFlag &flag : snapshot.flags) {
+        flags.rows.append({QString::fromStdString(flag.name), flag.value ? QStringLiteral("1") : QStringLiteral("0")});
+    }
+
+    DebugTable &memory = state[2];
+    for (std::size_t offset = 0; offset < snapshot.memory.size(); offset += 16) {
+        QStringList bytes;
+        QString ascii;
+        for (std::size_t i = offset; i < offset + 16 && i < snapshot.memory.size(); ++i) {
+            const std::uint8_t byte = snapshot.memory[i];
+            bytes << hex(byte, 2);
+            ascii += std::isprint(byte) ? QChar(byte) : QChar('.');
+        }
+        const auto address = static_cast<std::uint16_t>(snapshot.memoryStart + offset);
+        memory.rows.append({hex(address, 4) + 'h', bytes.join(' '), ascii});
+    }
+
+    DebugTable &disassembly = state[3];
+    for (const Z80DisassemblyLine &line : snapshot.disassembly) {
+        QStringList bytes;
+        for (std::uint8_t byte : line.bytes) {
+            bytes << hex(byte, 2);
+        }
+        if (line.current) {
+            disassembly.currentRow = static_cast<int>(disassembly.rows.size());
+        }
+        disassembly.rows.append({hex(line.address, 4) + 'h', bytes.join(' '),
+                                 QString::fromStdString(line.instruction),
+                                 line.sourceLine > 0 ? QObject::tr("line %1").arg(line.sourceLine) : QString()});
+        disassembly.sourceLines.append(std::max(line.sourceLine, 0));
+    }
+    return state;
+}
 
 BackendRunResult Z80Backend::run(const BackendRunContext &ctx)
 {
@@ -161,7 +228,7 @@ void Z80Backend::waitUntilResumed(std::uint16_t programCounter, int sourceLine,
     }
     if (host_) {
         host_->backendSuspended(sourceLine);
-        host_->backendZ80State(snapshot);
+        host_->backendDebugState(debugState(snapshot));
     }
 
     std::unique_lock<std::mutex> lock(mutex_);

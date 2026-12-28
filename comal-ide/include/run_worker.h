@@ -101,23 +101,8 @@ signals:
     /// Emitted when execution is suspended (break/step).
     void suspended(int lineNumber);
 
-    /// Emitted when execution is suspended, with current variables.
-    void variablesChanged(const QVariantList &variables);
-
-    /// Emitted when execution is suspended, with current call stack.
-    void callStackChanged(const QVariantList &frames);
-
-    /// Emitted when Z80 execution is suspended, with current register values.
-    void z80RegistersChanged(const QVariantList &registers);
-
-    /// Emitted when Z80 execution is suspended, with current flag values.
-    void z80FlagsChanged(const QVariantList &flags);
-
-    /// Emitted when Z80 execution is suspended, with a memory window.
-    void z80MemoryChanged(const QVariantList &memoryRows);
-
-    /// Emitted when Z80 execution is suspended, with disassembly around the PC.
-    void z80DisassemblyChanged(const QVariantList &lines);
+    /// Emitted when execution is suspended, after suspended(): the backend's debug tables.
+    void debugStateChanged(const DebugState &state);
 
     // ── Assembly workflow signals (Z80Assembly only) ──
     
@@ -145,8 +130,7 @@ protected:
 private:
     // IBackendHost, called on the worker thread.
     void backendSuspended(int sourceLine) override;
-    void backendComalState(const QVariantList &variables, const QVariantList &frames) override;
-    void backendZ80State(const Z80DebugSnapshot &snapshot) override;
+    void backendDebugState(const DebugState &state) override;
     void backendOutput(const QString &text) override;
     void backendKeyWanted() override;
     void backendSceneChanged() override;

@@ -416,7 +416,7 @@ void MainWindow::showLanguageViews(LanguageId language)
     if (!debug_ || !assemblyOutputDock_)
         return;
     const bool z80 = language == LanguageId::Z80Assembly;
-    debug_->setLanguage(language);
+    debug_->showTables(BackendFactory::debugLayout(language));
     if (!z80 && viewLanguage_ == LanguageId::Z80Assembly) {
         assemblyOutputWanted_ = assemblyOutputDock_->isVisible();
         assemblyOutputDock_->hide();
@@ -466,6 +466,10 @@ void MainWindow::createPanels()
     debugDock_ = new QDockWidget(tr("Debug"), this);
     debugDock_->setObjectName("DebugDock");
     debugDock_->setWidget(debug_);
+    // A row with a source line (call stack frame, disassembly) shows that line
+    connect(debug_, &DebugPanel::lineActivated, this, [this](int line) {
+        codeEditor_->highlightExecutionLine(line);
+    });
 
     // File browser — left
     fileBrowser_ = new FileBrowserPanel;
@@ -652,27 +656,9 @@ void MainWindow::connectRunWorker()
     connect(worker_, &RunWorker::suspended, this, &MainWindow::onExecutionPaused,
             Qt::QueuedConnection);
 
-    // Variables changed — update debug panel
-    connect(worker_, &RunWorker::variablesChanged, debug_, &DebugPanel::updateVariables,
+    // The backend's debug tables at a pause
+    connect(worker_, &RunWorker::debugStateChanged, debug_, &DebugPanel::updateTables,
             Qt::QueuedConnection);
-
-    // Call stack changed — update debug panel
-    connect(worker_, &RunWorker::callStackChanged, debug_, &DebugPanel::updateCallStack,
-            Qt::QueuedConnection);
-
-    connect(worker_, &RunWorker::z80RegistersChanged, debug_, &DebugPanel::updateRegisters,
-            Qt::QueuedConnection);
-    connect(worker_, &RunWorker::z80FlagsChanged, debug_, &DebugPanel::updateFlags,
-            Qt::QueuedConnection);
-    connect(worker_, &RunWorker::z80MemoryChanged, debug_, &DebugPanel::updateMemory,
-            Qt::QueuedConnection);
-    connect(worker_, &RunWorker::z80DisassemblyChanged, debug_, &DebugPanel::updateDisassembly,
-            Qt::QueuedConnection);
-
-    // Jump to source line when a call stack frame is activated
-    connect(debug_, &DebugPanel::frameActivated, this, [this](int line) {
-        codeEditor_->highlightExecutionLine(line);
-    }, Qt::QueuedConnection);
 }
 
 void MainWindow::onRun()
@@ -695,9 +681,7 @@ void MainWindow::onRun()
     }
     codeEditor_->clearErrorHighlight();
     codeEditor_->clearExecutionHighlight();
-    if (codeEditor_->currentLanguage() == LanguageId::Comal) {
-        debug_->clearZ80State();
-    }
+    debug_->clearTables();
     // Clear scene for full program runs
     persistentScene_->clear();
     graphics_->clearCanvas();
@@ -840,9 +824,6 @@ void MainWindow::onExecutionPaused(int lineNumber)
 {
     codeEditor_->clearErrorHighlight();
     codeEditor_->highlightExecutionLine(lineNumber);
-    if (codeEditor_->currentLanguage() == LanguageId::Comal) {
-        debug_->clearZ80State();
-    }
     stateLabel_->setText(directCommand_->isReadingLine() ? tr("Will pause after INPUT") : tr("Paused"));
 }
 
@@ -865,7 +846,7 @@ void MainWindow::onDirectCommand(const QString &command)
         worker_->setExternalInterpreter(persistentInterp_, persistentIO_);
         worker_->setLanguage(LanguageId::Comal);
     }
-    debug_->clearZ80State();
+    debug_->clearTables();
     worker_->setProgramPath(codeEditor_->currentFilePath());
     worker_->setCpmDrivePath(currentCpmDrivePath());
     worker_->setCpm3(reportCpm3());
@@ -929,9 +910,7 @@ void MainWindow::startSingleStepRun(const QString &title)
     directCommand_->appendOutput("\n--- " + title + " ---\n");
     codeEditor_->clearErrorHighlight();
     codeEditor_->clearExecutionHighlight();
-    if (codeEditor_->currentLanguage() == LanguageId::Comal) {
-        debug_->clearZ80State();
-    }
+    debug_->clearTables();
     // Clear scene for full program runs
     persistentScene_->clear();
     graphics_->clearCanvas();

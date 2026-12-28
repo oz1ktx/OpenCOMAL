@@ -22,6 +22,11 @@ class Z80Backend final : public ILanguageBackend,
 public:
     BackendRunResult run(const BackendRunContext &ctx) override;
 
+    /// Registers, Flags, Memory and Disassembly.
+    static DebugState debugLayout();
+    /// @p snapshot as filled-in debugLayout() tables.
+    static DebugState debugState(const Z80DebugSnapshot &snapshot);
+
     void prepareRun() override;
     void requestStop() override;
     void requestBreak() override;

@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "comal_cpm_backend.h"
+#include "debug_state.h"
 #include "language_profile.h"
 
 
@@ -65,10 +66,8 @@ public:
     virtual ~IBackendHost() = default;
     /// Execution paused at @p sourceLine (0 if unknown).
     virtual void backendSuspended(int sourceLine) = 0;
-    /// COMAL debug state at a pause.
-    virtual void backendComalState(const QVariantList &variables, const QVariantList &frames) = 0;
-    /// Z80 debug state at a pause.
-    virtual void backendZ80State(const Z80DebugSnapshot &snapshot) = 0;
+    /// The debug state at a pause, reported after backendSuspended().
+    virtual void backendDebugState(const DebugState &state) = 0;
     /// Console output that does not go through QtIO (Z80).
     virtual void backendOutput(const QString &text) = 0;
     /// The program waits for a key and none is queued (Z80).
@@ -108,4 +107,7 @@ public:
     /// Create a backend adapter for the specified language.
     /// Returns nullptr if language is not supported.
     static std::unique_ptr<ILanguageBackend> createBackend(LanguageId language);
+
+    /// The debug tables of @p language's backend, without rows.
+    static DebugState debugLayout(LanguageId language);
 };

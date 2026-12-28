@@ -2,7 +2,9 @@
 // types the answer in the console terminal, and the program gets the line.
 // Runs on the offscreen platform.
 
+#include "debug_panel.h"
 #include "direct_command_panel.h"
+#include "language_backend.h"
 #include "qt_io.h"
 #include "run_worker.h"
 
@@ -11,7 +13,9 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QElapsedTimer>
+#include <QTabWidget>
 #include <QTest>
+#include <QTreeWidget>
 
 #include <functional>
 #include <iostream>
@@ -332,6 +336,58 @@ int main(int argc, char** argv)
         c.panel.appendOutput(QStringLiteral("OUT\n"));
         c.panel.endComalProgram();
         check(c.shows(QStringLiteral("OUT\n> ")), "the prompt follows the program's output");
+    }
+
+    {
+        // A COMAL program paused at a breakpoint reports its variables and call stack.
+        RunWorker worker;
+        DebugState state;
+        QObject::connect(&worker, &RunWorker::debugStateChanged, &worker,
+                         [&](const DebugState& s) { state = s; }, Qt::QueuedConnection);
+        worker.setLanguage(LanguageId::Comal);
+        worker.setSource(QStringLiteral("count:=41\nname$:=\"Ada\"\nPRINT count\n"));
+        worker.setBreakpoints({3});
+        worker.start();
+        check(waitFor([&] { return !state.isEmpty(); }) && state.size() == 2, "a pause reports two COMAL tables");
+        QString variables;
+        for (const QStringList& row : state.value(0).rows)
+            variables += row.join(QChar('|')) + QChar('/');
+        check(state.value(0).title == QStringLiteral("Variables") && variables.contains(QStringLiteral("count"))
+                  && variables.contains(QStringLiteral("41")) && variables.contains(QStringLiteral("Ada")),
+              "the Variables table has the values");
+        worker.requestContinue();
+        check(waitFor([&] { return worker.isFinished(); }), "the program goes on after Continue");
+
+        // The debug panel shows a backend's tables, Breakpoints last.
+        DebugPanel panel;
+        auto* tabs = panel.findChild<QTabWidget*>();
+        const auto titles = [&] {
+            QStringList list;
+            for (int i = 0; i < tabs->count(); ++i)
+                list << tabs->tabText(i);
+            return list;
+        };
+        panel.showTables(BackendFactory::debugLayout(LanguageId::Comal));
+        check(titles() == QStringList{QStringLiteral("Variables"), QStringLiteral("Call Stack"), QStringLiteral("Breakpoints")},
+              "COMAL tabs");
+        panel.updateTables(state);
+        auto* tree = qobject_cast<QTreeWidget*>(tabs->widget(0));
+        check(tree && tree->topLevelItemCount() == state[0].rows.size(), "the tables are filled at a pause");
+        panel.showTables(BackendFactory::debugLayout(LanguageId::Z80Assembly));
+        check(titles() == QStringList{QStringLiteral("Registers"), QStringLiteral("Flags"), QStringLiteral("Memory"),
+                                      QStringLiteral("Disassembly"), QStringLiteral("Breakpoints")},
+              "Z80 tabs replace them");
+        int activated = 0;
+        QObject::connect(&panel, &DebugPanel::lineActivated, &panel, [&](int line) { activated = line; });
+        DebugState z80 = BackendFactory::debugLayout(LanguageId::Z80Assembly);
+        z80[3].rows = {{"0100h", "06 04", "LD B,4", "line 4"}};
+        z80[3].sourceLines = {4};
+        z80[3].currentRow = 0;
+        panel.updateTables(z80);
+        auto* disassembly = qobject_cast<QTreeWidget*>(tabs->widget(3));
+        QTreeWidgetItem* row = disassembly->topLevelItem(0);
+        emit disassembly->itemActivated(row, 0);
+        check(row->font(0).bold() && activated == 4, "the current row is bold and activating it shows its line");
     }
 
     std::cout << (gFailed == 0 ? "All passed\n" : "Some tests FAILED\n");

@@ -93,7 +93,8 @@ bash tests/run_tests.sh                               # COMAL program tests only
 - qtermwidget forces full font hinting, which can make bold wider than normal text, so the cursor drifts off bold lines.
   `DirectCommandPanel::setTerminalFont` corrects this; do not call `QTermWidget::setTerminalFont` directly.
 - Menu and toolbar must share one `QAction` per shortcut. Two actions with the same key make it ambiguous, and Qt triggers neither.
-- Debugging: source-level stepping, line breakpoints, and register/flag/memory/disassembly views when paused.
+- Debugging: source-level stepping, line breakpoints, and register/flag/memory/disassembly views when paused. The debug panel's tabs
+  are the backend's `DebugTable`s (`debug_state.h`), plus Breakpoints; a new view is a new table in the backend, not a new tab in the panel.
 - Tests: `comal-ide/tests/test_z80_com_loader.cpp` and `test_z80_backend_bdos.cpp` (CTest
   names `z80_com_loader` and `z80_backend_bdos`). Check runtime output through `z80RuntimeOutput`, not `errorMessage`.
   The `cpm_*` CTests run original CP/M binaries from `tests/cpm/` through `cpm-run` and match on their output.

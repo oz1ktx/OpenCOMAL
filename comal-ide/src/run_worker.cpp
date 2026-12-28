@@ -4,8 +4,6 @@
 #include "comal_scene_model.h"
 #include "qt_io.h"
 #include <QTimer>
-#include <QVariantMap>
-#include <cctype>
 #include <utility>
 
 namespace {
@@ -14,80 +12,6 @@ namespace {
 // read, slow enough for the terminal widget, and keeps Stop responsive.
 constexpr int kZ80OutputIntervalMs = 10;
 constexpr qsizetype kZ80OutputBufferSize = 4096;
-
-QString formatHex(std::uint16_t value, int width)
-{
-    return QString("%1").arg(value, width, 16, QChar('0')).toUpper();
-}
-
-QVariantList makeRegisterList(const Z80DebugSnapshot& snapshot)
-{
-    QVariantList list;
-    for (const Z80DebugRegister& reg : snapshot.registers) {
-        QVariantMap map;
-        map["name"] = QString::fromStdString(reg.name);
-        map["value"] = QString("%1h").arg(formatHex(reg.value, reg.width));
-        list.append(map);
-    }
-    return list;
-}
-
-QVariantList makeFlagList(const Z80DebugSnapshot& snapshot)
-{
-    QVariantList list;
-    for (const Z80DebugFlag& flag : snapshot.flags) {
-        QVariantMap map;
-        map["name"] = QString::fromStdString(flag.name);
-        map["value"] = flag.value ? "1" : "0";
-        list.append(map);
-    }
-    return list;
-}
-
-QVariantList makeMemoryRows(const Z80DebugSnapshot& snapshot)
-{
-    QVariantList rows;
-    for (std::size_t offset = 0; offset < snapshot.memory.size(); offset += 16) {
-        QString hexBytes;
-        QString ascii;
-        const std::uint16_t address =
-            static_cast<std::uint16_t>(snapshot.memoryStart + static_cast<std::uint16_t>(offset));
-        for (std::size_t i = 0; i < 16 && offset + i < snapshot.memory.size(); ++i) {
-            const std::uint8_t byte = snapshot.memory[offset + i];
-            if (!hexBytes.isEmpty()) {
-                hexBytes += ' ';
-            }
-            hexBytes += formatHex(byte, 2);
-            ascii += std::isprint(byte) ? QChar(byte) : QChar('.');
-        }
-
-        QVariantMap map;
-        map["address"] = QString("%1h").arg(formatHex(address, 4));
-        map["hex"] = hexBytes;
-        map["ascii"] = ascii;
-        rows.append(map);
-    }
-    return rows;
-}
-
-QVariantList makeDisassemblyRows(const Z80DebugSnapshot& snapshot)
-{
-    QVariantList rows;
-    for (const Z80DisassemblyLine& line : snapshot.disassembly) {
-        QStringList byteParts;
-        for (std::uint8_t byte : line.bytes) {
-            byteParts.push_back(formatHex(byte, 2));
-        }
-        QVariantMap map;
-        map["address"] = QString("%1h").arg(formatHex(line.address, 4));
-        map["bytes"] = byteParts.join(' ');
-        map["instruction"] = QString::fromStdString(line.instruction);
-        map["source"] = line.sourceLine > 0 ? QString("line %1").arg(line.sourceLine) : QString();
-        map["current"] = line.current;
-        rows.append(map);
-    }
-    return rows;
-}
 
 } // namespace
 
@@ -102,6 +26,7 @@ RunWorker::RunWorker(QObject *parent)
             z80OutputTimer_->start();
     });
     connect(this, &QThread::finished, z80OutputTimer_, &QTimer::stop);
+    qRegisterMetaType<DebugState>("DebugState");
     setLanguage(LanguageId::Comal);
 }
 
@@ -341,20 +266,9 @@ void RunWorker::backendSuspended(int sourceLine)
     emit suspended(sourceLine);
 }
 
-void RunWorker::backendComalState(const QVariantList &variables, const QVariantList &frames)
+void RunWorker::backendDebugState(const DebugState &state)
 {
-    emit variablesChanged(variables);
-    emit callStackChanged(frames);
-}
-
-void RunWorker::backendZ80State(const Z80DebugSnapshot &snapshot)
-{
-    emit variablesChanged({});
-    emit callStackChanged({});
-    emit z80RegistersChanged(makeRegisterList(snapshot));
-    emit z80FlagsChanged(makeFlagList(snapshot));
-    emit z80MemoryChanged(makeMemoryRows(snapshot));
-    emit z80DisassemblyChanged(makeDisassemblyRows(snapshot));
+    emit debugStateChanged(state);
 }
 
 void RunWorker::backendOutput(const QString &text)

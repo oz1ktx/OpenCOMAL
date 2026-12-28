@@ -6,8 +6,6 @@
 #include "comal_sound.h"
 #include "qt_io.h"
 
-#include <QVariantMap>
-
 #include <exception>
 
 using namespace comal::runtime;
@@ -59,6 +57,14 @@ const comal::graphics::Scene &ComalBackend::graphicsScene() const
     return interpreter()->graphicsScene();
 }
 
+DebugState ComalBackend::debugLayout()
+{
+    return {
+        {QObject::tr("Variables"), {QObject::tr("Name"), QObject::tr("Type"), QObject::tr("Value"), QObject::tr("Scope")}},
+        {QObject::tr("Call Stack"), {QObject::tr("Frame"), QObject::tr("Location")}},
+    };
+}
+
 void ComalBackend::reportSuspended()
 {
     if (!host_) {
@@ -67,23 +73,21 @@ void ComalBackend::reportSuspended()
     Interpreter *interp = interpreter();
     host_->backendSuspended(interp->curline ? interp->curline->lineNumber() : 0);
 
-    QVariantList variables;
+    DebugState state = debugLayout();
+    DebugTable &variables = state[0];
     for (const auto &var : interp->getVariables()) {
-        QVariantMap map;
-        map["name"] = QString::fromStdString(var.name);
-        map["type"] = QString::fromStdString(var.type);
-        map["value"] = QString::fromStdString(var.value);
-        map["scope"] = QString::fromStdString(var.scope);
-        variables.append(map);
+        variables.rows.append({QString::fromStdString(var.name), QString::fromStdString(var.type),
+                               QString::fromStdString(var.value), QString::fromStdString(var.scope)});
     }
-    QVariantList frames;
+    DebugTable &stack = state[1];
+    int index = 0;
     for (const auto &frame : interp->getCallStack()) {
-        QVariantMap map;
-        map["name"] = QString::fromStdString(frame.name);
-        map["line"] = frame.line;
-        frames.append(map);
+        stack.rows.append({QStringLiteral("#%1 %2").arg(index++).arg(QString::fromStdString(frame.name)),
+                           QObject::tr("line %1").arg(frame.line)});
+        stack.sourceLines.append(frame.line);
     }
-    host_->backendComalState(variables, frames);
+    stack.currentRow = stack.rows.isEmpty() ? -1 : 0;   // the top of the stack
+    host_->backendDebugState(state);
 }
 
 BackendRunResult ComalBackend::run(const BackendRunContext &ctx)

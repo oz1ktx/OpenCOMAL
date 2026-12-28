@@ -19,6 +19,9 @@ public:
 
     BackendRunResult run(const BackendRunContext &ctx) override;
 
+    /// Variables and Call Stack.
+    static DebugState debugLayout();
+
     void prepareRun() override;
     void requestStop() override;
     void requestBreak() override;

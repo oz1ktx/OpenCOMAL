@@ -165,6 +165,8 @@ set_tests_properties(z80_terminal_keyboard PROPERTIES
 # COMAL INPUT is answered in the console terminal.
 add_executable(test_comal_terminal_input
     tests/test_comal_terminal_input.cpp
+    src/debug_panel.cpp
+    include/debug_panel.h
     src/direct_command_panel.cpp
     src/terminal_line_editor.cpp
     src/run_worker.cpp
