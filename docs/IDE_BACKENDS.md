@@ -32,7 +32,7 @@ requires that.
    shows those of the current language (`DebugPanel::setLanguage`).
 4. **Build step** (assembler only). `assemblyStarted` is decided by a file-extension check in `run()`;
    three result signals, three main window slots, the Assembly Output dock, Assemble and Rebuild. Rebuild
-   deletes `.opencomal-build`. Assemble is a placeholder that does not assemble.
+   deletes `.opencomal-build`. Assemble assembles without running and writes `NAME.COM` next to the source.
 5. **Run setup** (`main_window.cpp`). `onRun()` and `startSingleStepRun()` are near copies. Every run,
    COMAL included, is given the CP/M drive and CP/M 3 setting. Z80 runs raise the console dock. Direct
    commands and the persistent interpreter and scene are COMAL only. The CP/M prompt has its own run setup.
@@ -78,5 +78,5 @@ Each step is committed on its own with all tests passing.
 5. **Merge `onRun` and `startSingleStepRun`.**
 
 Cleanups to fold in along the way: delete the unused `IDebugAdapter`; keep one file-extension check; make
-Assemble assemble without running, or remove it until it does; make the no-op menu entries work or remove
+Assemble assemble without running (done); make the no-op menu entries work or remove
 them.

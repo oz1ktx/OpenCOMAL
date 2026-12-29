@@ -152,7 +152,9 @@ message:
         DB  "Hello from the Z80",13,10,"$"
 ```
 
-- Program → Assemble builds without running. Errors and the listing are shown in the assembly output panel.
+- Program → Assemble builds without running and writes `NAME.COM` next to the source, where the A> prompt finds it
+  (a name longer than 8 characters must be shortened to run it there). Errors and the listing are shown in the assembly
+  output panel.
 - Program → Toggle Breakpoint (F9) marks a line. The program pauses there, and the Debug panel shows registers, flags, memory
   and disassembly. Step with F10 or F11, and continue with F5.
 - `cpm-run` accepts source files too.

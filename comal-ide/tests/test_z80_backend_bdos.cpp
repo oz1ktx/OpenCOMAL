@@ -155,6 +155,46 @@ void test_assemble_source_and_run(const std::filesystem::path& dir)
     PASS();
 }
 
+void test_assemble_only_writes_com_next_to_source(const std::filesystem::path& base)
+{
+    TEST(assemble_only_writes_com_next_to_source);
+
+    const std::filesystem::path dir = base / "assemble-only";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+
+    const std::filesystem::path fixturePath =
+        std::filesystem::path(OPENCOMAL_SOURCE_DIR) / "tests" / "assembly" / "hello_loop.asm";
+    const std::filesystem::path asmPath = dir / "hello_loop.asm";
+    std::filesystem::copy_file(fixturePath, asmPath, std::filesystem::copy_options::overwrite_existing, ec);
+    ASSERT_TRUE(!ec, "failed to copy hello_loop.asm fixture into temp directory");
+
+    Z80Backend backend;
+    BackendRunContext ctx;
+    ctx.programPath = QString::fromStdString(asmPath.string());
+    ctx.assembleOnly = true;
+
+    BackendRunResult result = backend.run(ctx);
+    ASSERT_TRUE(result.ok, "assemble-only run failed");
+    ASSERT_TRUE(result.z80RuntimeOutput.isEmpty(), "assemble-only must not run the program");
+    const std::filesystem::path comPath = dir / "HELLO_LOOP.COM";
+    ASSERT_TRUE(std::filesystem::exists(comPath), "HELLO_LOOP.COM was not written next to the source");
+    ASSERT_TRUE(result.assemblyOutputPath == QString::fromStdString(comPath.string()),
+                "assemblyOutputPath does not name the installed .COM");
+
+    // An existing file whose name differs only in case is replaced, not duplicated.
+    std::filesystem::remove(comPath, ec);
+    const std::filesystem::path lower = dir / "hello_loop.com";
+    { std::ofstream(lower) << "old"; }
+    result = backend.run(ctx);
+    ASSERT_TRUE(result.ok, "second assemble-only run failed");
+    ASSERT_TRUE(!std::filesystem::exists(comPath), "a second, upper-case .COM was created");
+    ASSERT_TRUE(std::filesystem::file_size(lower) > 3, "the existing .com was not overwritten");
+
+    PASS();
+}
+
 void test_hello_prints_four_times(const std::filesystem::path& dir)
 {
     TEST(hello_prints_four_times);
@@ -1354,6 +1394,7 @@ int main()
     std::cout << "Running Z80 backend BDOS tests\n";
     test_assemble_source_and_run(tmpDir);
     test_assembly_prefers_editor_buffer_over_disk_file(tmpDir);
+    test_assemble_only_writes_com_next_to_source(tmpDir);
     test_hello_prints_four_times(tmpDir);
     test_load_checked_in_com_and_execute();
     test_bdos_console_read_uses_input_provider(tmpDir);

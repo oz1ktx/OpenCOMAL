@@ -117,6 +117,10 @@ struct RunRequest {
     QString programPath;
     QString sourceText;
     bool hasSourceText{false};
+    /// Assemble programPath (or sourceText) without running it, and put the
+    /// result next to the source as NAME.COM, where the CP/M prompt finds it.
+    /// RunResult::assemblyOutputPath is then that file.
+    bool assembleOnly{false};
     /// Command-line arguments as typed after the program name at a CP/M
     /// prompt. Used to build the command tail at 0080h and the default
     /// FCBs at 005Ch/006Ch, as the CCP would.

@@ -81,6 +81,7 @@ private:
     // Runtime worker
     RunWorker *worker_{nullptr};
     bool lastActionWasDirectCommand_{false};
+    bool assembleOnly_{false};   // the worker assembles without running (Program > Assemble)
 
     // Persistent interpreter and I/O backend shared across all worker executions
     // This allows PROCs defined in one run to be callable from direct commands

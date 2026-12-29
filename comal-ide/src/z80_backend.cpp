@@ -77,6 +77,7 @@ BackendRunResult Z80Backend::run(const BackendRunContext &ctx)
     request.programPath = ctx.programPath;
     request.sourceText = ctx.source;
     request.hasSourceText = ctx.hasSourceText;
+    request.assembleOnly = ctx.assembleOnly;
     request.consoleInput = ctx.directCommand;
     request.consoleInputProvider = ctx.z80InputProvider;
     request.hostDirectory = ctx.cpmDrivePath;

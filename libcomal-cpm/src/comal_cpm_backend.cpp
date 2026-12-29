@@ -2817,6 +2817,26 @@ RunResult runZ80ComProgram(const RunRequest& request,
     return result;
 }
 
+/// Copy the assembled @p comPath next to @p sourcePath as NAME.COM. A file
+/// whose name differs only in case is replaced under its own name, so the
+/// folder never holds two files that the CP/M drive would see as one.
+/// Returns the path written, or an empty string.
+QString installComNextToSource(const QString &comPath, const QString &sourcePath)
+{
+    const QFileInfo source(sourcePath);
+    const QDir dir = source.absoluteDir();
+    QString name = source.completeBaseName().toUpper() + QStringLiteral(".COM");
+    for (const QString &existing : dir.entryList(QDir::Files)) {
+        if (existing.compare(name, Qt::CaseInsensitive) == 0) {
+            name = existing;
+            break;
+        }
+    }
+    const QString target = dir.filePath(name);
+    QFile::remove(target);
+    return QFile::copy(comPath, target) ? target : QString();
+}
+
 } // namespace
 
 AssemblerResult SjasmplusAssembler::assembleFile(const QString& sourcePath, const QString& outputDirectory)
@@ -2980,6 +3000,25 @@ RunResult Z80CpmBackend::run(const RunRequest& request) const
             }
             finalOutputPath = desiredOutputPath;
             finalListingPath = desiredListingPath;
+        }
+
+        if (request.assembleOnly) {
+            RunResult result;
+            result.assemblyAttempted = true;
+            result.assemblyOk = true;
+            result.assemblyListingPath = finalListingPath;
+            result.assemblyElapsedSeconds = assemblyElapsed;
+            result.assemblyConsoleOutput = assembled.consoleOutput;
+            result.assemblyDiagnostics = assembled.diagnostics;
+            const QString comPath = installComNextToSource(finalOutputPath, request.programPath);
+            if (comPath.isEmpty()) {
+                result.ok = false;
+                result.finished = false;
+                result.errorMessage = "Could not write the .COM file next to the source.";
+                return result;
+            }
+            result.assemblyOutputPath = comPath;
+            return result;
         }
 
         const std::optional<Z80SourceMap> sourceMap = loadZ80SourceMap(

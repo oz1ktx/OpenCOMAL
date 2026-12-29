@@ -764,6 +764,7 @@ void MainWindow::onInputRequested(const QString &prompt)
 
 void MainWindow::onRunFinished()
 {
+    assembleOnly_ = false;
     const bool completedDirectCommand = lastActionWasDirectCommand_;
     lastActionWasDirectCommand_ = false;
     stateLabel_->setText(tr("Ready"));
@@ -777,6 +778,7 @@ void MainWindow::onRunFinished()
 
 void MainWindow::onRunError(const QString &message, int lineNumber)
 {
+    assembleOnly_ = false;
     const bool completedDirectCommand = lastActionWasDirectCommand_;
     lastActionWasDirectCommand_ = false;
     endProgramConsole();   // first, so the message follows an unfinished INPUT
@@ -1112,9 +1114,17 @@ void MainWindow::onAssemblyStarted(const QString &sourcePath)
 
 void MainWindow::onAssemblySucceeded(const QString &outputPath, const QString &listingPath, double elapsedSeconds, const QString &consoleOutput)
 {
-    const QString message = tr("✓ Assembled in %1 s").arg(elapsedSeconds, 0, 'f', 2);
+    QString message = tr("✓ Assembled in %1 s").arg(elapsedSeconds, 0, 'f', 2);
+    int shownMs = 3000;
+    if (assembleOnly_) {
+        const QFileInfo com(outputPath);
+        message = tr("✓ Assembled %1 in %2 s").arg(com.fileName()).arg(elapsedSeconds, 0, 'f', 2);
+        if (com.completeBaseName().size() > 8)
+            message += tr(" (CP/M names have at most 8 characters: rename it to run it at the A> prompt)");
+        shownMs = 10000;
+    }
     stateLabel_->setText(message);
-    statusBar()->showMessage(message, 3000);  // Show for 3 seconds
+    statusBar()->showMessage(message, shownMs);
     
     // Display console output in diagnostics tab
     if (!consoleOutput.isEmpty()) {
@@ -1169,10 +1179,29 @@ void MainWindow::onAssemblyFailed(const QString &errorMessage, int errorLine, co
 
 void MainWindow::onAssemble()
 {
-    // Assemble without running (compile-only mode)
-    // For now, we just run the program, which triggers assembly as part of normal flow
-    // This is a placeholder for future "assembly only" mode
-    statusBar()->showMessage(tr("Assembling (compile-only mode not yet implemented)"), 2000);
+    // Assemble the editor's text without running it. The .COM goes next to
+    // the source, where the CP/M prompt (drive A:) finds it.
+    if (worker_ && worker_->isRunning()) {
+        statusBar()->showMessage(tr("Stop the running program first."), 5000);
+        return;
+    }
+    auto *editor = codeEditor_->currentEditor();
+    const QString path = codeEditor_->currentFilePath();
+    if (!editor || path.isEmpty() || path.endsWith(QLatin1String(".com"), Qt::CaseInsensitive)
+        || detectLanguageFromFilePath(path) != LanguageId::Z80Assembly)
+        return;
+
+    lastActionWasDirectCommand_ = false;
+    assembleOnly_ = true;
+    codeEditor_->clearErrorHighlight();
+    delete worker_;
+    worker_ = new RunWorker(this);
+    worker_->setLanguage(LanguageId::Z80Assembly);
+    worker_->setProgramPath(path);
+    worker_->setSource(editor->text());
+    worker_->setAssembleOnly(true);
+    connectRunWorker();
+    worker_->start();
 }
 
 void MainWindow::onRebuild()

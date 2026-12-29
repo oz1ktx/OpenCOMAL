@@ -237,6 +237,7 @@ void RunWorker::run()
     ctx.cpmDrivePath = cpmDrivePath_;
     ctx.cpmPrompt = cpmPrompt_;
     ctx.cpm3 = cpm3_;
+    ctx.assembleOnly = assembleOnly_;
     const BackendRunResult result = backend_->run(ctx);
 
     flushOutput();   // everything the program printed comes before finished()

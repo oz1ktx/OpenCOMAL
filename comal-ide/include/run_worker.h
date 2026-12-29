@@ -50,6 +50,8 @@ public:
     /// Run the CP/M command prompt instead of a program.
     void setCpmPrompt(bool enabled) { cpmPrompt_ = enabled; }
     void setCpm3(bool enabled) { cpm3_ = enabled; }
+    /// Assemble the source without running it (Program > Assemble).
+    void setAssembleOnly(bool enabled) { assembleOnly_ = enabled; }
 
     /// Use an external (persistent) graphics scene.
     void setGraphicsScene(comal::graphics::Scene* scene);
@@ -162,6 +164,7 @@ private:
     QString  cpmDrivePath_;
     bool     cpmPrompt_{false};
     bool     cpm3_{false};
+    bool     assembleOnly_{false};
     std::atomic<bool> sceneSignalPending_{false};
     std::atomic<bool> sceneSignalDirty_{false};
     std::atomic<bool> stopping_{false};

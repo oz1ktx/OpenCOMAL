@@ -38,6 +38,8 @@ struct BackendRunContext {
     IBackendExecutionControl *executionControl{nullptr};
     /// Start the CP/M command prompt instead of programPath.
     bool cpmPrompt{false};
+    /// Assemble programPath without running it; the .COM goes next to the source.
+    bool assembleOnly{false};
     /// Report CP/M 3.1 (BDOS 12) instead of 2.2, for programs that require CP/M 3.
     bool cpm3{false};
 };
