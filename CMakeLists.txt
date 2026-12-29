@@ -23,6 +23,7 @@ add_subdirectory(libcomal-parser)
 
 add_subdirectory(libcomal-runtime)
 add_subdirectory(libcomal-cpm)
+add_subdirectory(libcomal-gsx)
 
 add_subdirectory(libcomal-graphics)
  

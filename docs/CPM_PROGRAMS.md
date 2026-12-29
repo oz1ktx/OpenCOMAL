@@ -86,7 +86,7 @@ There they go to CP/M, and Ctrl+\ kills `cpm-run` if a program hangs.
 CP/M drives are ordinary folders on your computer:
 
 - **A:** is the folder of the program or file you have open. To use another folder for all programs, set it in the IDE under
-  Settings → CP/M Drive Mapping, or with `cpm-run -d`.
+  Settings → Preferences → CP/M, or with `cpm-run -d`.
 - **B:** to **P:** are subfolders of that folder named `B` to `P`, if they exist.
 
 Good to know:
@@ -159,12 +159,39 @@ message:
   and disassembly. Step with F10 or F11, and continue with F5.
 - `cpm-run` accepts source files too.
 
+## Graphics (GSX)
+
+CP/M programs written for GSX-80, Digital Research's Graphics System Extension, draw in the **Graphics** panel. The
+panel opens when a program first draws. The IDE answers GSX calls (BDOS function 115) itself, as a 640×400 screen
+with 16 colours:
+
+- lines in 6 styles and any width, markers, text in any size and angle, and filled areas
+  (hollow, solid, 6 grey patterns, 6 hatches)
+- bars, arcs, pie slices and circles
+- the palette (function 14) and the four write modes: replace, transparent, XOR and erase
+
+Not yet: the text screen escapes (cursor control on the graphics screen), the input functions (locator, valuator,
+choice, string), cell arrays, and devices other than the screen (plotters, printers). A program asking for those gets
+no answer, which GSX programs take as "not supported".
+
+GSX programs are usually shipped with a loader in front, added by Digital Research's GENGRAF, which loads `GSX.SYS` and
+a device driver named in `ASSIGN.SYS`. You do not need those files: the loader is skipped and the program starts
+directly.
+
+To try it, run `tests/cpm/gsx/GSXTEST.COM` (John Elliott's GSX test program) and pick a test from its menu; its
+`GSXTEST.TXT` says what each screen should look like. `cpm-run` has no graphics; `build/libcomal-gsx/gsx-render` runs a
+GSX program without the IDE and saves its screen as a PNG:
+
+```bash
+build/libcomal-gsx/gsx-render tests/cpm/gsx/GSXTEST.COM L1 lines.png    # keys L, 1: the first line test
+```
+
 ## What works and what does not
 
 | Area | Support |
 |---|---|
 | BDOS | All CP/M 2.2 functions, 0 to 40. An unknown call stops the program and reports its number |
-| CP/M 3 BDOS | 44 multi-sector count, 45 error mode, 46 free space, 47 chain, 48 flush, 49 system control block, 50 direct BIOS call, 99 truncate, 102 file date stamps (the host file's modification time), 104/105 date and time (the host clock, which is never set), 108 return code, 109 console mode (only raw output has an effect), 110 `$` delimiter, 111/112 print and list block, 152 parse filename. BDOS 12 reports 2.2 unless you ask for 3.1: in the IDE tick Settings → CP/M Drive Mapping → "Report CP/M 3.1 instead of 2.2", or use `cpm-run -3` |
+| CP/M 3 BDOS | 44 multi-sector count, 45 error mode, 46 free space, 47 chain, 48 flush, 49 system control block, 50 direct BIOS call, 99 truncate, 102 file date stamps (the host file's modification time), 104/105 date and time (the host clock, which is never set), 108 return code, 109 console mode (only raw output has an effect), 110 `$` delimiter, 111/112 print and list block, 152 parse filename. BDOS 12 reports 2.2 unless you ask for 3.1: in the IDE tick "Report CP/M 3.1 instead of 2.2" in Settings → Preferences → CP/M, or use `cpm-run -3` |
 | CP/M 3 programs | Digital Research's CP/M 3 utilities run when 3.1 is reported: DATE, DIR, SHOW, TYPE, SETDEF, HELP, PIP, ED, ERASE, RENAME, SID, and the ones that leave an RSX (resident system extension) in memory: GET, PUT, SAVE, SUBMIT and SET. The prompt is still the CP/M 2.2 CCP: type `A:DIR`, `A:TYPE` or `A:SAVE` for the CP/M 3 programs, because plain `DIR`, `TYPE` and `SAVE` are the CCP's own |
 | BIOS | Console calls work. The printer and punch discard output, and the reader is always empty |
 | CP/M 3 BIOS | Entries 17–32 are in the jump table. `MOVE` copies memory, the device and drive tables are empty, and the bank calls are accepted but there is only one 64K bank. A call past the table stops the program |
@@ -172,6 +199,7 @@ message:
 | Disk images | Not supported. Extract the files to a folder first |
 | `A>` prompt | The original CP/M 2.2 CCP, plus `EXIT` |
 | User areas | All users see the same files |
+| GSX graphics | BDOS 115 draws in the Graphics panel; see [Graphics (GSX)](#graphics-gsx) |
 | Hardware ports | Not emulated, so programs written for one particular computer's hardware will not work |
 | Speed | As fast as your computer allows. Games and delays may run too fast |
 

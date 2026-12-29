@@ -83,6 +83,7 @@ BackendRunResult Z80Backend::run(const BackendRunContext &ctx)
     request.hostDirectory = ctx.cpmDrivePath;
     request.cpmVersion = ctx.cpm3 ? 0x31 : 0x22;
     request.executionControl = ctx.executionControl;
+    request.bdosExtensions = {&gsx_};
     if (host_) {
         request.consoleInputSource = this;
         request.executionControl = this;
@@ -260,4 +261,12 @@ std::optional<std::uint8_t> Z80Backend::readKey()
     const std::uint8_t key = keys_.front();
     keys_.pop_front();
     return key;
+}
+
+bool Z80Backend::takeGraphicsFrame(QImage &frame)
+{
+    if (!gsxScreen_.takeChanged())
+        return false;
+    frame = gsxScreen_.frame();
+    return true;
 }

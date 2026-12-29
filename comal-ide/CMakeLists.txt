@@ -93,6 +93,7 @@ target_link_libraries(comal-ide PRIVATE
     ${QSCINTILLA_LIBRARY}
     comal-runtime
     comal-cpm
+    comal-gsx-raster
     comal-graphics
 )
 
@@ -120,6 +121,7 @@ target_link_libraries(test_z80_backend_bdos PRIVATE
     Qt6::Core
     comal-runtime
     comal-cpm
+    comal-gsx-raster
 )
 add_test(
     NAME z80_backend_bdos
@@ -155,6 +157,7 @@ target_link_libraries(test_z80_terminal_keyboard PRIVATE
     qtermwidget6
     comal-runtime
     comal-cpm
+    comal-gsx-raster
     comal-graphics
 )
 add_test(NAME z80_terminal_keyboard COMMAND test_z80_terminal_keyboard)
@@ -189,6 +192,7 @@ target_link_libraries(test_comal_terminal_input PRIVATE
     qtermwidget6
     comal-runtime
     comal-cpm
+    comal-gsx-raster
     comal-graphics
 )
 add_test(NAME comal_terminal_input COMMAND test_comal_terminal_input)

@@ -20,6 +20,7 @@ RunWorker::RunWorker(QObject *parent)
 {
     outputTimer_->setInterval(kOutputIntervalMs);
     connect(outputTimer_, &QTimer::timeout, this, &RunWorker::flushOutput);
+    connect(outputTimer_, &QTimer::timeout, this, &RunWorker::pollGraphics);
     connect(this, &QThread::started, this, [this]() {
         if (isRunning())
             outputTimer_->start();
@@ -201,6 +202,13 @@ void RunWorker::queueOutput(const QString &text)
     output_ += text;
 }
 
+void RunWorker::pollGraphics()
+{
+    QImage frame;
+    if (backend_ && backend_->takeGraphicsFrame(frame))
+        emit graphicsFrame(frame);
+}
+
 void RunWorker::flushOutput()
 {
     {
@@ -237,6 +245,7 @@ void RunWorker::run()
     const BackendRunResult result = backend_->run(ctx);
 
     flushOutput();   // everything the program printed comes before finished()
+    pollGraphics();  // and the last picture it drew
 
     // Emit assembly signals if assembly was attempted (Z80 only)
     if (result.assemblyAttempted) {

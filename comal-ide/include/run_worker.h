@@ -101,6 +101,8 @@ signals:
 
     /// Emitted when the graphics scene has changed (DRAW executed).
     void sceneChanged();
+    /// The program's GSX picture changed (CP/M programs).
+    void graphicsFrame(const QImage &frame);
 
     /// Emitted when execution is suspended (break/step).
     void suspended(int lineNumber);
@@ -152,6 +154,7 @@ private:
     // Receivers must connect queued, so batches arrive in order.
     void queueOutput(const QString &text);   // program's thread; waits when the buffer is full
     void flushOutput();                      // any thread
+    void pollGraphics();                     // any thread: emits graphicsFrame if the picture changed
 
     std::unique_ptr<ILanguageBackend> backend_;
     LanguageId language_{LanguageId::Comal};

@@ -77,6 +77,38 @@ public:
                                   const Z80DebugSnapshot& snapshot) = 0;
 };
 
+/// The Z80's 64K memory, as a BDOS extension sees it.
+class IZ80Memory {
+public:
+    virtual ~IZ80Memory() = default;
+    virtual std::uint8_t read(std::uint16_t address) const = 0;
+    virtual void write(std::uint16_t address, std::uint8_t value) = 0;
+
+    std::uint16_t readWord(std::uint16_t address) const
+    {
+        return static_cast<std::uint16_t>(read(address) | (read(static_cast<std::uint16_t>(address + 1)) << 8));
+    }
+    void writeWord(std::uint16_t address, std::uint16_t value)
+    {
+        write(address, static_cast<std::uint8_t>(value & 0xFF));
+        write(static_cast<std::uint16_t>(address + 1), static_cast<std::uint8_t>(value >> 8));
+    }
+};
+
+/// BDOS functions beyond CP/M's own, such as GSX graphics (function 115),
+/// implemented outside this library. Called on the thread that runs the Z80.
+class IBdosExtension {
+public:
+    virtual ~IBdosExtension() = default;
+    virtual bool handlesBdosFunction(std::uint8_t function) const = 0;
+    /// The call, with DE as the program passed it. Returns HL (A = L, B = H).
+    virtual std::uint16_t bdosCall(std::uint8_t function, std::uint16_t de, IZ80Memory& memory) = 0;
+    /// A program is about to start at 0100h (once per program, before its
+    /// RSXs are loaded). The extension may change memory, for example to
+    /// skip a loader that would load the extension's own code from disk.
+    virtual void programStarting(IZ80Memory& /*memory*/) {}
+};
+
 /// Character-level console input, as a CP/M console device sees it.
 /// Implementations are called from the thread that runs the Z80.
 class IConsoleInput {
@@ -132,6 +164,8 @@ struct RunRequest {
     std::function<std::string()> consoleInputProvider;
     /// Character-level input; when set it replaces consoleInput and consoleInputProvider.
     IConsoleInput* consoleInputSource{nullptr};
+    /// BDOS functions the CP/M emulation does not have itself (GSX).
+    std::vector<IBdosExtension*> bdosExtensions;
     std::function<void(const std::string&)> consoleOutputSink;
     QString hostDirectory;
     IExecutionControl* executionControl{nullptr};

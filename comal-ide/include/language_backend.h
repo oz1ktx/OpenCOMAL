@@ -4,6 +4,7 @@
 #include <functional>
 #include <memory>
 #include <QByteArray>
+#include <QImage>
 #include <QString>
 #include <QVariantList>
 #include <string>
@@ -112,6 +113,9 @@ public:
     virtual void provideKeys(const QByteArray & /*keys*/) {}
     /// The line asked for with backendLineWanted() (ConsoleMode::Lines).
     virtual void provideLine(const QString & /*line*/) {}
+    /// A picture the program drew (CP/M GSX), when it changed since the last
+    /// call. Called from the GUI thread while the backend runs.
+    virtual bool takeGraphicsFrame(QImage & /*frame*/) { return false; }
 
 protected:
     IBackendHost *host_{nullptr};

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "language_backend.h"
+#include "comal_gsx_raster.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -36,6 +37,8 @@ public:
     void setBreakpoints(const std::vector<int> &lines) override;
     bool isSuspended() const override;
     void provideKeys(const QByteArray &keys) override;
+    /// The GSX screen (BDOS 115), when the program has drawn since the last call.
+    bool takeGraphicsFrame(QImage &frame) override;
 
 private:
     // IExecutionControl, called by the Z80 run loop.
@@ -59,4 +62,7 @@ private:
     std::uint16_t pausedAddress_{0};
     std::optional<std::uint16_t> skipBreakpointAddress_;
     std::deque<std::uint8_t> keys_;
+    // GSX graphics: drawn on the run's thread, read by takeGraphicsFrame().
+    comal::gsx::RasterGsxDevice gsxScreen_;
+    comal::gsx::GsxExtension gsx_{gsxScreen_};
 };

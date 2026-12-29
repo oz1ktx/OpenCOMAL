@@ -627,6 +627,15 @@ void MainWindow::connectRunWorker()
         worker_->onSceneRendered();
     }, Qt::QueuedConnection);
 
+    // A CP/M program's GSX picture: show it, and the panel when it first draws.
+    connect(worker_, &RunWorker::graphicsFrame, this, [this](const QImage &frame) {
+        if (!graphics_->isShowingFrame()) {
+            graphicsDock_->show();
+            graphicsDock_->raise();
+        }
+        graphics_->showFrame(frame);
+    }, Qt::QueuedConnection);
+
     // Execution suspended (break/step) — highlight current line
     connect(worker_, &RunWorker::suspended, this, &MainWindow::onExecutionPaused,
             Qt::QueuedConnection);

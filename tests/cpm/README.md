@@ -9,6 +9,7 @@ They are test fixtures and are not shipped with OpenCOMAL.
 | `cpm3/*.COM`, `cpm3/HELP.HLP`, `cpm3/README.ORIG` | Digital Research CP/M 3 utilities with John Elliott's year-2000 fixes, `cpm3bin_unix.zip` from http://www.cpm.z80.de/ (its README is kept as `README.ORIG`). Except `GET.COM`, which is from the original CP/M 3.0 disk, `cpm3-b.zip` from the same site: the Y2K build's `GET.COM` carries the SUBMIT RSX, so it ran its input file as commands and deleted it | Same DRDOS, Inc. July 2022 grant as `cpm22/` |
 | `bbcbasic/BBCBASIC.COM` | R.T. Russell, https://github.com/rtrussell/BBCZ80 (`bin/cpm`, built for RunCPM) | zlib, see `bbcbasic/licence.txt` |
 | `zex/ZEXDOC.COM` | Frank Cringle's Z80 instruction exerciser, from https://github.com/anotherlin/z80emu `testfiles/` | GPL-2.0 |
+| `gsx/GSXTEST.COM`, `gsx/GSXTEST.TXT` | John Elliott's GSX driver test (v2.0, 2025), `gsxtest.zip` from https://www.seasip.info/Cpm/software/gsx80.html. Its 8080 source is in the zip | zlib, see `gsx/COPYING` |
 | `TEST.TXT` | Small CR/LF text file, padded with `^Z`, used as input | — |
 
 ## Status

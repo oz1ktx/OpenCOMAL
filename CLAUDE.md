@@ -32,7 +32,8 @@ bash tests/run_tests.sh                               # COMAL program tests only
 |---|---|
 | `libcomal-parser/` | Bison/Flex grammar (`src/pdcpars.y`, `src/pdclex.l`) → modern AST (`include/comal_ast_modern.h`). Accepts numbered and numberless programs. |
 | `libcomal-runtime/` | COMAL interpreter: `executor.cpp` (statement dispatch), `evaluator.cpp`, `builtins.cpp`, `value.cpp`, `scope.cpp`. Has no Z80/CP/M code. |
-| `libcomal-cpm/` | Z80 + CP/M backend: `.COM` loader, Z80 run loop on `redcode/Z80`, BDOS shim, `sjasmplus` assembler adapter, debug snapshots. |
+| `libcomal-cpm/` | Z80 + CP/M backend: `.COM` loader, Z80 run loop on `redcode/Z80`, BDOS shim, `sjasmplus` assembler adapter, debug snapshots. No graphics. |
+| `libcomal-gsx/` | GSX-80 graphics (BDOS 115) as an `IBdosExtension` of libcomal-cpm: `GsxEngine` (attributes, coordinates, shapes), `IGsxDevice`, GENGRAF loader skip; `comal-gsx-raster` draws into a QImage (IDE Graphics panel); `gsx-render` tool. See its README. |
 | `libcomal-graphics/` | 13 DRAW commands, scene model. |
 | `libcomal-sound/` | TONE and PLAY: one `Player` per process, FluidSynth for tunes (ABC notation subset) and its audio output, TONE samples mixed in by `Player::render()`. See its README. `COMAL_FLUID_AUDIO_DRIVER=none` plays silently in real time (tests). |
 | `comal-lsp/` | LSP server for COMAL. |
@@ -100,6 +101,10 @@ bash tests/run_tests.sh                               # COMAL program tests only
 - Tests: `comal-ide/tests/test_z80_com_loader.cpp` and `test_z80_backend_bdos.cpp` (CTest
   names `z80_com_loader` and `z80_backend_bdos`). Check runtime output through `z80RuntimeOutput`, not `errorMessage`.
   The `cpm_*` CTests run original CP/M binaries from `tests/cpm/` through `cpm-run` and match on their output.
+- GSX: libcomal-cpm only has the generic `IBdosExtension` hook (`RunRequest::bdosExtensions`: extra BDOS functions, and `programStarting` when a
+  program is about to run at 0100h). All graphics code is in `libcomal-gsx`. `Z80Backend` owns a `RasterGsxDevice`; `RunWorker` polls it
+  (`ILanguageBackend::takeGraphicsFrame`) on its output timer and emits `graphicsFrame`, shown by `GraphicsPanel::showFrame`.
+  Test: `gsx` (engine, GENGRAF, GSXTEST pixels). Headless GSXTEST runs use CP/M 3, because under 2.2 it busy-waits for keys.
 - Keep `sjasmplus` behind the adapter. Its ZX Spectrum features should not leak into OpenCOMAL.
 
 ## Conventions

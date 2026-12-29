@@ -5,6 +5,8 @@
 #include <QGraphicsView>
 #include <QGraphicsScene>
 #include <QGraphicsEllipseItem>
+#include <QGraphicsPixmapItem>
+#include <QResizeEvent>
 #include <QGraphicsTextItem>
 #include <QMenu>
 #include <QAction>
@@ -52,8 +54,40 @@ GraphicsPanel::GraphicsPanel(QWidget *parent)
     label->setDefaultTextColor(Qt::gray);
 }
 
+void GraphicsPanel::showFrame(const QImage &frame)
+{
+    const QPixmap pixmap = QPixmap::fromImage(frame);
+    if (!frameItem_) {
+        scene_->clear();
+        scene_->setBackgroundBrush(Qt::black);
+        frameItem_ = scene_->addPixmap(pixmap);
+        frameItem_->setTransformationMode(Qt::FastTransformation);   // sharp pixels
+        scene_->setSceneRect(pixmap.rect());
+    } else {
+        frameItem_->setPixmap(pixmap);
+    }
+    view_->fitInView(frameItem_, Qt::KeepAspectRatio);
+}
+
+void GraphicsPanel::endFrame()
+{
+    if (!frameItem_)
+        return;
+    frameItem_ = nullptr;   // scene_->clear() deletes it
+    view_->resetTransform();
+    scene_->setSceneRect(0, 0, 640, 480);
+}
+
+void GraphicsPanel::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    if (frameItem_)
+        view_->fitInView(frameItem_, Qt::KeepAspectRatio);
+}
+
 void GraphicsPanel::clearCanvas()
 {
+    endFrame();
     scene_->clear();
     scene_->setBackgroundBrush(QColor(240, 240, 255));
 }
@@ -101,7 +135,8 @@ void GraphicsPanel::renderScene(const comal::graphics::Scene& model)
     // This prevents data races when the interpreter thread modifies the scene
     // via DRAW commands while the GUI thread is rendering.
     auto lock = model.acquireLock();
-    
+
+    endFrame();
     scene_->clear();
     scene_->setBackgroundBrush(toQt(model.backgroundColor));
     renderGroup(model.root(), model, 0, 0);

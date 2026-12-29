@@ -164,6 +164,25 @@ int main(int argc, char** argv)
     }
 
     {
+        // GSX graphics (BDOS 115): GSXTEST draws its background and the
+        // worker hands the picture on. It runs as under CP/M 2.2, polling the
+        // keyboard between keys as on a real machine.
+        Session s;
+        QImage frame;
+        QObject::connect(&s.worker, &RunWorker::graphicsFrame, &s.panel,
+                         [&](const QImage& f) { frame = f; }, Qt::QueuedConnection);
+        s.start(QStringLiteral(OPENCOMAL_SOURCE_DIR "/tests/cpm/gsx/GSXTEST.COM"));
+        check(waitFor([&] { return s.output.contains(QStringLiteral("Test background")); }), "GSXTEST shows its menu");
+        s.type(QStringLiteral("X"));
+        check(waitFor([&] { return !frame.isNull() && (frame.pixel(160, 100) & 0xFFFFFF) == 0x00FF00
+                                    && (frame.pixel(480, 300) & 0xFFFFFF) == 0xFF0000; }),
+              "the GSX picture reaches the IDE");
+        s.type(QStringLiteral(" "));
+        s.press(Qt::Key_Escape);
+        check(waitFor([&] { return s.finished; }), "Escape leaves GSXTEST");
+    }
+
+    {
         Session s;
         s.start();
         check(waitFor([&] { return s.output.contains(QStringLiteral("\n>")); }), "second run shows its prompt");

@@ -148,6 +148,19 @@ struct Z80Machine {
     bool loadCallDone{false};              // the RSXs have seen BDOS 59 for the program at 0100h
     bool inLoadCall{false};                // that BDOS 59 is on its way down the RSX chain
     MemoryBanks banks;
+    std::vector<IBdosExtension*> bdosExtensions;   // BDOS functions from outside (GSX)
+    bool programStartNotified{false};      // the extensions have seen the program at 0100h
+};
+
+/// Z80 memory for BDOS extensions.
+class MachineMemory final : public IZ80Memory {
+public:
+    explicit MachineMemory(Z80Machine& machine) : machine_(machine) {}
+    std::uint8_t read(std::uint16_t address) const override { return machine_.memory[address]; }
+    void write(std::uint16_t address, std::uint8_t value) override { machine_.memory[address] = value; }
+
+private:
+    Z80Machine& machine_;
 };
 
 // ── CP/M 3 system control block ──
@@ -1290,6 +1303,7 @@ void enterCommandPrompt(Z80Machine& machine, const std::string& command = {})
     writeCpmVectors(machine.memory, false);
     machine.rsxHeaderDone = false;
     machine.loadCallDone = false;
+    machine.programStartNotified = false;
     if (machine.rsxsLoaded) {   // RSXs stay linked in front of the BDOS
         setMemWord(machine, Z80ComImage::kBdosVectorAddress + 1, chainBottom);
         removeRsxs(machine);
@@ -2052,6 +2066,14 @@ BdosOutcome handleBdos(Z80Machine& machine, std::uint8_t functionId)
         break;
     }
     default:
+        for (IBdosExtension* extension : machine.bdosExtensions) {
+            if (extension->handlesBdosFunction(functionId)) {
+                MachineMemory memory(machine);
+                outcome.result = extension->bdosCall(functionId, de, memory);
+                outcome.wordResult = true;
+                return outcome;
+            }
+        }
         outcome.supported = false;
         machine.unsupportedBdosFunction = functionId;
         stopMachine(machine, Z80ExitReason::UnsupportedBdos);
@@ -2094,6 +2116,7 @@ void dispatchBdos(Z80Machine& machine)
     if (isCcpCall(machine)) {   // between programs: the next one at 0100h is new
         machine.rsxHeaderDone = false;
         machine.loadCallDone = false;
+        machine.programStartNotified = false;
     }
     BdosOutcome outcome;
     // Exceptions must not unwind through the C Z80 core.
@@ -2309,6 +2332,13 @@ std::uint8_t z80FetchOpcode(void* context, zuint16 address)
     // or the CCP loaded it: load its RSXs, then run it from its new 0100h.
     if (address == Z80ComImage::kLoadAddress && machine->cpu) {
         scbByte(*machine, scb::kCcpFlags2) &= static_cast<std::uint8_t>(~scb::kCcpResident);
+        if (!machine->programStartNotified) {
+            machine->programStartNotified = true;
+            MachineMemory memory(*machine);
+            for (IBdosExtension* extension : machine->bdosExtensions) {
+                extension->programStarting(memory);
+            }
+        }
         // The CP/M 3 CCP loads each program with BDOS 59, and RSXs such as
         // SAVE act on it. Ours has loaded it already, so send the RSXs that
         // call now: BDOS 59 down the chain, returning to 0100h.
@@ -2702,6 +2732,7 @@ RunResult runZ80ComProgram(const RunRequest& request,
     machine.consoleOutputSink = request.consoleOutputSink;
     machine.bdosTrace = request.bdosTrace;
     machine.biosTrace = request.biosTrace;
+    machine.bdosExtensions = request.bdosExtensions;
     if (!request.hostDirectory.trimmed().isEmpty()) {
         machine.hostBaseDir = std::filesystem::path(request.hostDirectory.toStdString());
     } else {

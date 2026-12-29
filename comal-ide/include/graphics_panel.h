@@ -4,6 +4,8 @@
 
 class QGraphicsView;
 class QGraphicsScene;
+class QGraphicsPixmapItem;
+class QImage;
 
 namespace comal::graphics { class Scene; struct Group; }
 
@@ -22,6 +24,11 @@ public slots:
     /// Clear the canvas to a blank state.
     void clearCanvas();
 
+    /// Show a picture drawn pixel by pixel (CP/M GSX output) instead of the
+    /// scene, scaled to fit. The next renderScene() or clearCanvas() ends it.
+    void showFrame(const QImage &frame);
+    bool isShowingFrame() const { return frameItem_ != nullptr; }
+
     /// Save canvas as PNG image
     void saveAsPng();
 
@@ -32,11 +39,16 @@ signals:
     /// Emitted when user requests clearing (button or context menu).
     void clearRequested();
 
+protected:
+    void resizeEvent(QResizeEvent *event) override;
+
 private:
+    void endFrame();
     void renderGroup(const comal::graphics::Group& group,
                      const comal::graphics::Scene& scene,
                      double offsetX, double offsetY);
 
     QGraphicsScene *scene_;
     QGraphicsView  *view_;
+    QGraphicsPixmapItem *frameItem_{nullptr};
 };

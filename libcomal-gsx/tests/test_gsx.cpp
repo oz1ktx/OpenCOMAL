@@ -1,0 +1,227 @@
+// GSX engine, GENGRAF loader skip, and John Elliott's GSXTEST run on the
+// raster device.
+
+#include "comal_gsx.h"
+#include "comal_gsx_raster.h"
+
+#include <QFile>
+#include <QGuiApplication>
+#include <QImage>
+#include <array>
+#include <iostream>
+#include <string>
+
+using namespace comal::gsx;
+namespace cpm = comal::cpm;
+
+namespace {
+
+int gPassed = 0;
+int gFailed = 0;
+
+#define TEST(name) do { std::cout << "  " #name "... "; std::cout.flush(); } while (0)
+#define PASS() do { std::cout << "OK\n"; ++gPassed; } while (0)
+#define FAIL(msg) do { std::cout << "FAIL: " << msg << "\n"; ++gFailed; } while (0)
+#define ASSERT_TRUE(cond, msg) do { if (!(cond)) { FAIL(msg); return; } } while (0)
+
+const QString kGsxTest = QStringLiteral(OPENCOMAL_SOURCE_DIR "/tests/cpm/gsx/GSXTEST.COM");
+
+class Memory final : public cpm::IZ80Memory {
+public:
+    std::uint8_t read(std::uint16_t address) const override { return bytes[address]; }
+    void write(std::uint16_t address, std::uint8_t value) override { bytes[address] = value; }
+    std::array<std::uint8_t, 65536> bytes{};
+};
+
+/// A parameter block and its arrays at fixed addresses, as a program sets them up.
+struct Arrays {
+    static constexpr std::uint16_t kBlock = 0x1000, kContrl = 0x1010, kIntin = 0x1100, kPtsin = 0x1300,
+                                   kIntout = 0x1500, kPtsout = 0x1700;
+    Memory& m;
+    explicit Arrays(Memory& memory) : m(memory)
+    {
+        const std::uint16_t addresses[] = {kContrl, kIntin, kPtsin, kIntout, kPtsout};
+        for (int i = 0; i < 5; ++i) {
+            m.writeWord(static_cast<std::uint16_t>(kBlock + 2 * i), addresses[i]);
+        }
+    }
+    void call(GsxEngine& engine, int function, const std::vector<int>& intin,
+              const std::vector<std::pair<int, int>>& ptsin, int special = 0)
+    {
+        m.writeWord(kContrl, static_cast<std::uint16_t>(function));
+        m.writeWord(kContrl + 2, static_cast<std::uint16_t>(ptsin.size()));
+        m.writeWord(kContrl + 6, static_cast<std::uint16_t>(intin.size()));
+        m.writeWord(kContrl + 10, static_cast<std::uint16_t>(special));
+        for (std::size_t i = 0; i < intin.size(); ++i) {
+            m.writeWord(static_cast<std::uint16_t>(kIntin + 2 * i), static_cast<std::uint16_t>(intin[i]));
+        }
+        for (std::size_t i = 0; i < ptsin.size(); ++i) {
+            m.writeWord(static_cast<std::uint16_t>(kPtsin + 4 * i), static_cast<std::uint16_t>(ptsin[i].first));
+            m.writeWord(static_cast<std::uint16_t>(kPtsin + 4 * i + 2), static_cast<std::uint16_t>(ptsin[i].second));
+        }
+        engine.call(kBlock, m);
+    }
+    int nptsout() const { return m.readWord(kContrl + 4); }
+    int nintout() const { return m.readWord(kContrl + 8); }
+    int intout(int i) const { return static_cast<std::int16_t>(m.readWord(static_cast<std::uint16_t>(kIntout + 2 * i))); }
+};
+
+void test_open_workstation_reports_device()
+{
+    TEST(open_workstation_reports_device);
+    Memory memory;
+    RecordingGsxDevice device;
+    GsxEngine engine(device);
+    Arrays a(memory);
+    a.call(engine, 1, {1, 1, 7, 1, 7, 1, 7, 1, 1, 7}, {});
+    ASSERT_TRUE(engine.isOpen(), "workstation not open");
+    ASSERT_TRUE(a.nintout() == 45 && a.nptsout() == 6, "Open Workstation must return 45 integers and 6 points");
+    ASSERT_TRUE(a.intout(0) == 639 && a.intout(1) == 399, "device size should be 640x400");
+    ASSERT_TRUE(a.intout(13) == 16, "16 colours");
+    ASSERT_TRUE(device.calls.size() == 1 && device.calls[0] == "clear 0,0,0", "open must clear to colour 0");
+
+    a.call(engine, 1, {21}, {});
+    ASSERT_TRUE(a.nintout() == 0, "a printer (21) is not available");
+    PASS();
+}
+
+void test_coordinates_and_attributes()
+{
+    TEST(coordinates_and_attributes);
+    Memory memory;
+    RecordingGsxDevice device;
+    GsxEngine engine(device);
+    Arrays a(memory);
+    a.call(engine, 1, {1}, {});
+    a.call(engine, 17, {3}, {});          // line colour blue
+    a.call(engine, 15, {5}, {});          // dashed
+    a.call(engine, 6, {}, {{0, 0}, {32767, 32767}});
+    ASSERT_TRUE(device.calls.back() == "polyline 2 (0,399) (639,0) colour=0,0,255 type=5 width=1 mode=1",
+                "unexpected " + device.calls.back());
+
+    a.call(engine, 14, {3, 500, 250, 1000}, {});   // blue becomes a purple
+    a.call(engine, 26, {3, 0}, {});
+    ASSERT_TRUE(a.nintout() == 4 && a.intout(1) == 500 && a.intout(2) == 250, "inquire colour returns what was set");
+    a.call(engine, 32, {3}, {});          // XOR
+    a.call(engine, 6, {}, {{0, 0}, {32767, 0}});
+    ASSERT_TRUE(device.calls.back().find("colour=128,64,255") != std::string::npos
+                    && device.calls.back().find("mode=3") != std::string::npos,
+                "palette and write mode not used: " + device.calls.back());
+    PASS();
+}
+
+void test_fills_and_primitives()
+{
+    TEST(fills_and_primitives);
+    Memory memory;
+    RecordingGsxDevice device;
+    GsxEngine engine(device);
+    Arrays a(memory);
+    a.call(engine, 1, {1}, {});
+    a.call(engine, 23, {1}, {});          // solid
+    a.call(engine, 25, {2}, {});          // green
+    a.call(engine, 11, {}, {{0, 0}, {16383, 16383}}, 1);   // bar
+    ASSERT_TRUE(device.calls.back() == "fill 4 (0,399) (319,399) (319,200) (0,200) colour=0,255,0 interior=1 index=1 mode=1",
+                "bar: " + device.calls.back());
+    a.call(engine, 23, {0}, {});          // hollow: interior, then the outline
+    a.call(engine, 11, {}, {{16384, 16384}, {0, 0}, {3277, 0}}, 4);   // circle, radius 64 pixels
+    ASSERT_TRUE(device.calls.back().rfind("polyline", 0) == 0, "hollow fill needs an outline");
+    ASSERT_TRUE(device.calls[device.calls.size() - 2].rfind("fill ", 0) == 0, "circle not filled");
+    a.call(engine, 8, {'H', 'i'}, {{100, 200}});
+    ASSERT_TRUE(device.calls.back().rfind("text (2,397) \"Hi\"", 0) == 0, "text: " + device.calls.back());
+    PASS();
+}
+
+QByteArray readGsxTest()
+{
+    QFile file(kGsxTest);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+void test_gengraf_loader_is_skipped()
+{
+    TEST(gengraf_loader_is_skipped);
+    const QByteArray program = readGsxTest();
+    ASSERT_TRUE(program.size() > 0x380, "GSXTEST.COM is missing");
+    Memory memory;
+    memory.writeWord(0x0006, 0xF000);
+    for (int i = 0; i < program.size(); ++i) {
+        memory.bytes[0x100 + i] = static_cast<std::uint8_t>(program[i]);
+    }
+    ASSERT_TRUE(skipGengrafLoader(memory), "GENGRAF loader not recognized");
+    for (int i = 0; i < 16; ++i) {
+        ASSERT_TRUE(memory.bytes[0x100 + i] == static_cast<std::uint8_t>(program[0x380 + i]),
+                    "the program was not moved down to 0100h");
+    }
+    ASSERT_TRUE(!skipGengrafLoader(memory), "a program without the loader must be left alone");
+    PASS();
+}
+
+cpm::RunResult runGsxTest(GsxExtension& gsx, const QString& keys)
+{
+    cpm::RunRequest request;
+    request.programPath = kGsxTest;
+    request.consoleInput = keys;   // the run ends when GSXTEST waits for more
+    request.bdosExtensions = {&gsx};
+    request.maxInstructions = 200'000'000;
+    // Under CP/M 2.2 GSXTEST polls for keys forever; under CP/M 3 it waits
+    // with BDOS 6 (E=FDh), and the run ends when the keys are used up.
+    request.cpmVersion = 0x31;
+    return cpm::Z80CpmBackend().run(request);
+}
+
+void test_gsxtest_draws_background()
+{
+    TEST(gsxtest_draws_background);
+    RasterGsxDevice device;
+    GsxExtension gsx(device);
+    const cpm::RunResult result = runGsxTest(gsx, QStringLiteral("X"));   // Test background
+    if (!result.ok) std::cout << result.z80RuntimeOutput.right(600).toStdString() << "\n";
+    ASSERT_TRUE(result.ok, "run failed: " + result.errorMessage.toStdString());
+    ASSERT_TRUE(!result.z80RuntimeOutput.contains(QStringLiteral("Failed to open")),
+                "GSXTEST could not open the workstation");
+    const QImage frame = device.frame();
+    // Four quadrants, clockwise from top left: green, blue, red, black.
+    auto at = [&](int x, int y) { return frame.pixel(x, y) & 0xFFFFFF; };
+    ASSERT_TRUE(at(160, 100) == 0x00FF00, "top left should be green");
+    ASSERT_TRUE(at(480, 100) == 0x0000FF, "top right should be blue");
+    ASSERT_TRUE(at(480, 300) == 0xFF0000, "bottom right should be red");
+    ASSERT_TRUE(at(160, 300) == 0x000000, "bottom left should be black");
+    PASS();
+}
+
+void test_gsxtest_line_and_text_tests_draw()
+{
+    TEST(gsxtest_line_and_text_tests_draw);
+    RecordingGsxDevice device;
+    GsxExtension gsx(device);
+    // Line test 2, back to the menu, text test 2, back, fill test 2.
+    const cpm::RunResult result = runGsxTest(gsx, QStringLiteral("L2 MT2 MF2"));
+    ASSERT_TRUE(result.ok, "run failed: " + result.errorMessage.toStdString());
+    int lines = 0, texts = 0, fills = 0;
+    for (const std::string& call : device.calls) {
+        lines += call.rfind("polyline", 0) == 0;
+        texts += call.rfind("text", 0) == 0;
+        fills += call.rfind("fill", 0) == 0;
+    }
+    ASSERT_TRUE(lines >= 64 && texts >= 8 && fills >= 64,
+                "too little drawn: " + std::to_string(lines) + " lines, " + std::to_string(texts) + " texts, "
+                    + std::to_string(fills) + " fills");
+    PASS();
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    QGuiApplication app(argc, argv);   // fonts, for the raster device's text
+    std::cout << "Running GSX tests\n";
+    test_open_workstation_reports_device();
+    test_coordinates_and_attributes();
+    test_fills_and_primitives();
+    test_gengraf_loader_is_skipped();
+    test_gsxtest_draws_background();
+    test_gsxtest_line_and_text_tests_draw();
+    std::cout << gPassed << " passed, " << gFailed << " failed\n";
+    return gFailed == 0 ? 0 : 1;
+}
