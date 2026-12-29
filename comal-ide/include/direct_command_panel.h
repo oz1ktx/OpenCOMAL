@@ -26,13 +26,14 @@ public:
     void appendOutput(const QString &text);
     void clearOutputPanel();
 
-    /// A COMAL program runs: the command prompt goes away, and keys typed in
-    /// the terminal are kept for its next INPUT.
-    void beginComalProgram();
-    /// It ended: drop an unfinished INPUT and show the command prompt.
-    void endComalProgram();
+    /// A program that reads lines runs (COMAL): the command prompt goes away,
+    /// and keys typed in the terminal are kept for its next INPUT. A program
+    /// that reads keys uses setProgramKeyboard(true) instead.
+    void beginLineProgram();
+    /// A program ended: drop an unfinished INPUT and show the command prompt.
+    void endProgram();
     /// It is being stopped: drop an unfinished INPUT. The prompt comes back
-    /// with endComalProgram().
+    /// with endProgram().
     void cancelInput();
 
     /// Show the command prompt, unless a program runs or it is already shown.
@@ -65,7 +66,7 @@ public:
 
 signals:
     /// A direct command typed at the prompt; never empty. The prompt comes
-    /// back with endComalProgram() or showPrompt().
+    /// back with endProgram() or showPrompt().
     void lineEntered(const QString &line);
 
     /// The answer to requestLine(); may be empty.

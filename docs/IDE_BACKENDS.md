@@ -67,7 +67,13 @@ Each step is committed on its own with all tests passing.
    `Z80Backend::debugLayout()` give the empty tables, shown when the language changes; at a pause the
    backend fills them and `RunWorker::debugStateChanged` carries them to `DebugPanel::updateTables`. The
    panel builds its tabs from them; only Breakpoints, which comes from the editor, is fixed.
-3. **One console path**, chosen by the backend's console mode (line or key).
+3. **One console path.** ✅ A backend has a `ConsoleMode`: `Lines` (COMAL) or `Keys` (Z80). All program output,
+   clear-screen and input requests reach the GUI as `RunWorker::consoleOutput`, `consoleCleared`,
+   `lineRequested` and `keyRequested`, and input goes back through `provideLine` or `provideKeys`. Output of
+   both languages is batched. `ComalBackend` forwards its own `QtIO`; the persistent interpreter used for
+   direct commands keeps its direct wiring in the main window, because it outlives a worker (a SPAWNed
+   procedure can print after the command). The panel clears the screen with escape codes through the pty,
+   so a clear stays in order with the text before it.
 4. **UI contributions per backend**: actions, docks, settings page, help. CP/M settings leave COMAL runs.
 5. **Merge `onRun` and `startSingleStepRun`.**
 

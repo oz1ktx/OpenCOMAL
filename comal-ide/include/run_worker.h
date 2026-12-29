@@ -13,9 +13,9 @@
 class QTimer;
 namespace comal::runtime { class Interpreter; }
 namespace comal::graphics { class Scene; }
-class QtIO;
 
 class ComalBackend;
+class QtIO;
 
 /// Worker thread that executes source through the selected language backend.
 /// The backend controls the run (Stop, Break, breakpoints); the worker turns
@@ -54,15 +54,17 @@ public:
     /// Use an external (persistent) graphics scene.
     void setGraphicsScene(comal::graphics::Scene* scene);
 
-    /// The I/O of the COMAL interpreter that runs (for signal/slot wiring);
-    /// nullptr for other languages.
-    QtIO *io() const;
+    LanguageId language() const { return language_; }
+    /// How the program reads the console: lines or keys.
+    ConsoleMode consoleMode() const;
 
     /// Access the interpreter's graphics scene (for rendering after signals).
     const comal::graphics::Scene& graphicsScene() const;
 
-    /// Queue keys typed in the console terminal for a running Z80 program (thread-safe).
-    void provideZ80Keys(const QByteArray &keys);
+    /// Keys typed in the console terminal, for a program that reads keys (thread-safe).
+    void provideKeys(const QByteArray &keys);
+    /// The line asked for with lineRequested() (thread-safe).
+    void provideLine(const QString &line);
 
     /// Request the interpreter to stop (thread-safe).
     void requestStop();
@@ -118,11 +120,14 @@ signals:
     /// Parameters: error message, error line number (0 if unknown), console output
     void assemblyFailed(const QString &errorMessage, int errorLine, const QString &consoleOutput);
 
-    /// Emitted when Z80 program produces runtime output (BDOS function 9, etc.)
-    void z80RuntimeOutput(const QString &output);
-
-    /// Emitted when a running Z80 program blocks waiting for a key and none is queued.
-    void z80InputRequested();
+    /// Console output, in batches; may contain terminal escape sequences.
+    void consoleOutput(const QString &output);
+    /// The program cleared the screen (after the output before it).
+    void consoleCleared();
+    /// The program waits for a line (ConsoleMode::Lines); answer with provideLine().
+    void lineRequested(const QString &prompt);
+    /// The program waits for a key and none is queued (ConsoleMode::Keys).
+    void keyRequested();
 
 protected:
     void run() override;
@@ -132,16 +137,19 @@ private:
     void backendSuspended(int sourceLine) override;
     void backendDebugState(const DebugState &state) override;
     void backendOutput(const QString &text) override;
+    void backendCleared() override;
+    void backendLineWanted(const QString &prompt) override;
     void backendKeyWanted() override;
     void backendSceneChanged() override;
 
     ComalBackend *comalBackend() const;
     void prepareRun();
 
-    // Z80 console output is batched: a full-screen program sends thousands of
+    // Console output is batched: a full-screen program sends thousands of
     // single characters, and one GUI event for each would starve the GUI.
-    void queueZ80Output(const QString &text);   // worker thread; waits when the buffer is full
-    void flushZ80Output();                      // any thread
+    // Receivers must connect queued, so batches arrive in order.
+    void queueOutput(const QString &text);   // program's thread; waits when the buffer is full
+    void flushOutput();                      // any thread
 
     std::unique_ptr<ILanguageBackend> backend_;
     LanguageId language_{LanguageId::Comal};
@@ -157,8 +165,8 @@ private:
     std::atomic<bool> sceneSignalPending_{false};
     std::atomic<bool> sceneSignalDirty_{false};
     std::atomic<bool> stopping_{false};
-    QTimer *z80OutputTimer_;             // GUI thread, active while a Z80 program runs
-    std::mutex z80OutputMutex_;
-    std::condition_variable z80OutputCv_;
-    QString z80Output_;                  // guarded by z80OutputMutex_
+    QTimer *outputTimer_;             // GUI thread, active while a program runs
+    std::mutex outputMutex_;
+    std::condition_variable outputCv_;
+    QString output_;                  // guarded by outputMutex_
 };

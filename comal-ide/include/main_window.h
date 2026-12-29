@@ -47,9 +47,9 @@ private:
     void showLanguageViews(LanguageId language);       // debug tabs and docks for one language
 
     void startSingleStepRun(const QString &title);
-    void beginProgramConsole(LanguageId language);  // Z80: terminal becomes the keyboard
+    void beginProgramConsole();   // after worker_ is set up: lines or keys, as its backend reads them
     void endProgramConsole();
-    void onInputRequested(const QString &prompt);   // COMAL INPUT
+    void onInputRequested(const QString &prompt);   // a program waits for a line
     
     // Settings persistence
     void saveWindowState();

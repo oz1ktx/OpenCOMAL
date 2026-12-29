@@ -5,7 +5,6 @@
 #include "debug_panel.h"
 #include "direct_command_panel.h"
 #include "language_backend.h"
-#include "qt_io.h"
 #include "run_worker.h"
 
 #include <qtermwidget.h>
@@ -56,34 +55,32 @@ struct Session {
 
     explicit Session(const QString& source)
     {
-        QtIO* io = worker.io();
-        QObject::connect(io, &QtIO::textOutput, &panel, [this](const QString& text) {
+        QObject::connect(&worker, &RunWorker::consoleOutput, &panel, [this](const QString& text) {
             output += text;
             panel.appendOutput(text);
         }, Qt::QueuedConnection);
-        QObject::connect(io, &QtIO::cursorMoved, &panel, [this](int row, int column) {
-            panel.appendOutput(QStringLiteral("\x1b[%1;%2H").arg(row).arg(column));
-        }, Qt::QueuedConnection);
-        QObject::connect(io, &QtIO::inputRequested, &panel, [this](const QString& prompt) {
+        QObject::connect(&worker, &RunWorker::consoleCleared, &panel, &DirectCommandPanel::clearOutputPanel,
+                         Qt::QueuedConnection);
+        QObject::connect(&worker, &RunWorker::lineRequested, &panel, [this](const QString& prompt) {
             ++questions;
             panel.requestLine(prompt);
         }, Qt::QueuedConnection);
-        QObject::connect(&panel, &DirectCommandPanel::inputEntered, io, &QtIO::provideInput);
+        QObject::connect(&panel, &DirectCommandPanel::inputEntered, &worker, &RunWorker::provideLine);
         QObject::connect(&worker, &RunWorker::finished, &panel, [this] {
             finished = true;
-            panel.endComalProgram();
+            panel.endProgram();
         }, Qt::QueuedConnection);
         QObject::connect(&worker, &RunWorker::errorOccurred, &panel, [this](const QString& message) {
             finished = true;
             error = message;
-            panel.endComalProgram();
+            panel.endProgram();
         }, Qt::QueuedConnection);
 
         panel.resize(800, 400);
         panel.show();
         worker.setLanguage(LanguageId::Comal);
         worker.setSource(source);
-        panel.beginComalProgram();
+        panel.beginLineProgram();
         worker.start();
     }
 
@@ -296,6 +293,27 @@ int main(int argc, char** argv)
     }
 
     {
+        // PAGE clears what was printed before it, never what comes after.
+        Session s(QStringLiteral("FOR i:=1 TO 100 DO PRINT i\nPRINT \"OLD\"\nPAGE\nPRINT \"NEW\"\n"));
+        check(s.ended() && waitFor([&] { return s.screen().value(0).startsWith(QStringLiteral("NEW")); })
+                  && !s.screen().join('\n').contains(QStringLiteral("OLD")),
+              "PAGE comes after the output before it");
+        check(s.terminal()->historyLinesCount() == 0, "and empties the scrollback");
+    }
+
+    {
+        // Output is batched: an endless PRINT loop leaves the GUI responsive.
+        Session s(QStringLiteral("LOOP\nPRINT \"x\";\nENDLOOP\n"));
+        check(waitFor([&] { return s.output.size() > 20000; }), "an endless PRINT loop keeps printing");
+        QElapsedTimer timer;
+        timer.start();
+        QTest::qWait(50);
+        check(timer.elapsed() < 1000, "and the GUI keeps up");
+        s.worker.requestStop();
+        check(s.ended(), "Stop ends it");
+    }
+
+    {
         // Direct commands are typed at a prompt in the same terminal.
         Console c;
         check(c.shows(QStringLiteral("> ")) && c.panel.isReadingCommand(), "the terminal shows a command prompt");
@@ -304,11 +322,11 @@ int main(int argc, char** argv)
         check(waitFor([&] { return c.commands == QStringList{QStringLiteral("PRINT 1")}; }),
               "a line typed at the prompt is a direct command");
         check(!c.panel.isReadingCommand(), "the prompt waits for the command to finish");
-        c.panel.endComalProgram();   // as when the command has run
+        c.panel.endProgram();   // as when the command has run
         c.type(QStringLiteral("PRINT 2"));
         c.press(Qt::Key_Return);
         waitFor([&] { return c.commands.size() == 2; });
-        c.panel.endComalProgram();
+        c.panel.endProgram();
         c.press(Qt::Key_Return);
         QTest::qWait(200);
         check(c.panel.isReadingCommand() && c.commands.size() == 2, "an empty line is not a command");
@@ -316,7 +334,7 @@ int main(int argc, char** argv)
         check(c.shows(QStringLiteral("> PRINT 1")), "Up recalls earlier commands");
         c.press(Qt::Key_Return);
         check(waitFor([&] { return c.commands.value(2) == QStringLiteral("PRINT 1"); }), "a recalled command runs");
-        c.panel.endComalProgram();
+        c.panel.endProgram();
         c.type(QStringLiteral("ab"));
         c.press(Qt::Key_Up);
         c.press(Qt::Key_Down);
@@ -332,9 +350,9 @@ int main(int argc, char** argv)
         c.type(QStringLiteral("d"));
         c.press(Qt::Key_Return);
         check(waitFor([&] { return c.commands.value(3) == QStringLiteral("abcd"); }), "and the command is kept");
-        c.panel.beginComalProgram();
+        c.panel.beginLineProgram();
         c.panel.appendOutput(QStringLiteral("OUT\n"));
-        c.panel.endComalProgram();
+        c.panel.endProgram();
         check(c.shows(QStringLiteral("OUT\n> ")), "the prompt follows the program's output");
     }
 

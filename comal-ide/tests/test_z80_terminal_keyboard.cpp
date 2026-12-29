@@ -61,10 +61,10 @@ struct Session {
     {
         QObject::connect(&panel, &DirectCommandPanel::programKeys, &worker, [this](const QByteArray& keys) {
             if (worker.isRunning()) {
-                worker.provideZ80Keys(keys);
+                worker.provideKeys(keys);
             }
         });
-        QObject::connect(&worker, &RunWorker::z80RuntimeOutput, &panel, [this](const QString& text) {
+        QObject::connect(&worker, &RunWorker::consoleOutput, &panel, [this](const QString& text) {
             output += text;
             panel.appendOutput(text);
         }, Qt::QueuedConnection);
@@ -319,7 +319,7 @@ last:   db 27,"[1;1H",27,"[K",27,"[7m","DONE",0
                 && state.size() == 4 && state[3].currentRow >= 0)
                 ++registerUpdates;
         }, Qt::QueuedConnection);
-        QObject::connect(&worker, &RunWorker::z80RuntimeOutput, &worker, [&](const QString& text) { output += text; },
+        QObject::connect(&worker, &RunWorker::consoleOutput, &worker, [&](const QString& text) { output += text; },
                          Qt::QueuedConnection);
         QObject::connect(&worker, &RunWorker::finished, &worker, [&] { finished = true; }, Qt::QueuedConnection);
         worker.setLanguage(LanguageId::Z80Assembly);

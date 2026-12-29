@@ -79,7 +79,9 @@ bash tests/run_tests.sh                               # COMAL program tests only
   The old `consoleInput` string and `consoleInputProvider` are adapted to it for tests and headless callers.
 - The console terminal (qtermwidget) interprets VT100/ANSI codes. While a Z80 program runs it is at least 80x24, a bare LF is not
   turned into CR LF, and Ctrl+letter goes to the program instead of the menu shortcuts. `DirectCommandPanel` must never block when
-  writing to the pty: the widget reads it on the same (GUI) thread. `RunWorker` batches Z80 output and waits when the GUI falls behind.
+  writing to the pty: the widget reads it on the same (GUI) thread. `RunWorker` batches all program output (`consoleOutput`, connect it queued) and waits when the GUI falls behind.
+  A backend's `ConsoleMode` (`Lines` for COMAL, `Keys` for Z80) decides whether the terminal edits lines or is the program's keyboard.
+  Clearing the terminal goes through the pty as escape codes (`ESC[H ESC[2J ESC[3J`), never `QTermWidget::clear()`, so it stays in order with the text.
 - `comal-ide` must be built position-independent (`CMAKE_POSITION_INDEPENDENT_CODE`). Without it, pointer-to-member
   `connect()` to qtermwidget signals fails silently. `test_z80_terminal_keyboard` (offscreen, QTest) covers this.
 - Files: FCB/DMA operations on the host filesystem. The drive defaults to the program's

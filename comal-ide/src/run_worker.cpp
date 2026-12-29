@@ -2,7 +2,6 @@
 
 #include "comal_backend.h"
 #include "comal_scene_model.h"
-#include "qt_io.h"
 #include <QTimer>
 #include <utility>
 
@@ -10,22 +9,22 @@ namespace {
 
 // 4K characters (two full screens) every 10 ms is faster than anyone can
 // read, slow enough for the terminal widget, and keeps Stop responsive.
-constexpr int kZ80OutputIntervalMs = 10;
-constexpr qsizetype kZ80OutputBufferSize = 4096;
+constexpr int kOutputIntervalMs = 10;
+constexpr qsizetype kOutputBufferSize = 4096;
 
 } // namespace
 
 RunWorker::RunWorker(QObject *parent)
     : QThread(parent)
-    , z80OutputTimer_(new QTimer(this))
+    , outputTimer_(new QTimer(this))
 {
-    z80OutputTimer_->setInterval(kZ80OutputIntervalMs);
-    connect(z80OutputTimer_, &QTimer::timeout, this, &RunWorker::flushZ80Output);
+    outputTimer_->setInterval(kOutputIntervalMs);
+    connect(outputTimer_, &QTimer::timeout, this, &RunWorker::flushOutput);
     connect(this, &QThread::started, this, [this]() {
-        if (language_ == LanguageId::Z80Assembly && isRunning())
-            z80OutputTimer_->start();
+        if (isRunning())
+            outputTimer_->start();
     });
-    connect(this, &QThread::finished, z80OutputTimer_, &QTimer::stop);
+    connect(this, &QThread::finished, outputTimer_, &QTimer::stop);
     qRegisterMetaType<DebugState>("DebugState");
     setLanguage(LanguageId::Comal);
 }
@@ -77,10 +76,9 @@ void RunWorker::setGraphicsScene(comal::graphics::Scene* scene)
         comal->setGraphicsScene(scene);
 }
 
-QtIO *RunWorker::io() const
+ConsoleMode RunWorker::consoleMode() const
 {
-    const ComalBackend *comal = comalBackend();
-    return comal ? comal->io() : nullptr;
+    return backend_ ? backend_->consoleMode() : ConsoleMode::Lines;
 }
 
 const comal::graphics::Scene& RunWorker::graphicsScene() const
@@ -148,9 +146,9 @@ void RunWorker::requestStop()
     if (backend_)
         backend_->requestStop();
     {
-        std::lock_guard<std::mutex> lock(z80OutputMutex_);
+        std::lock_guard<std::mutex> lock(outputMutex_);
     }
-    z80OutputCv_.notify_all();   // a program waiting to print must see the stop
+    outputCv_.notify_all();   // a program waiting to print must see the stop
 }
 
 void RunWorker::requestBreak()
@@ -182,33 +180,39 @@ bool RunWorker::isSuspended() const
     return backend_ && backend_->isSuspended();
 }
 
-void RunWorker::provideZ80Keys(const QByteArray &keys)
+void RunWorker::provideKeys(const QByteArray &keys)
 {
     if (backend_)
         backend_->provideKeys(keys);
 }
 
-void RunWorker::queueZ80Output(const QString &text)
+void RunWorker::provideLine(const QString &line)
 {
-    std::unique_lock<std::mutex> lock(z80OutputMutex_);
-    z80OutputCv_.wait(lock, [this] {
-        return z80Output_.size() < kZ80OutputBufferSize || stopping_.load(std::memory_order_acquire);
-    });
-    z80Output_ += text;
+    if (backend_)
+        backend_->provideLine(line);
 }
 
-void RunWorker::flushZ80Output()
+void RunWorker::queueOutput(const QString &text)
+{
+    std::unique_lock<std::mutex> lock(outputMutex_);
+    outputCv_.wait(lock, [this] {
+        return output_.size() < kOutputBufferSize || stopping_.load(std::memory_order_acquire);
+    });
+    output_ += text;
+}
+
+void RunWorker::flushOutput()
 {
     {
         // Emitting under the lock keeps batches in order between the timer
-        // and the final flush; receivers must not wait for the worker.
-        std::lock_guard<std::mutex> lock(z80OutputMutex_);
-        if (z80Output_.isEmpty()) {
+        // and the program's thread; receivers must not wait for the worker.
+        std::lock_guard<std::mutex> lock(outputMutex_);
+        if (output_.isEmpty()) {
             return;
         }
-        emit z80RuntimeOutput(std::exchange(z80Output_, QString()));
+        emit consoleOutput(std::exchange(output_, QString()));
     }
-    z80OutputCv_.notify_all();
+    outputCv_.notify_all();
 }
 
 void RunWorker::run()
@@ -235,7 +239,7 @@ void RunWorker::run()
     ctx.cpm3 = cpm3_;
     const BackendRunResult result = backend_->run(ctx);
 
-    flushZ80Output();   // everything the program printed comes before finished()
+    flushOutput();   // everything the program printed comes before finished()
 
     // Emit assembly signals if assembly was attempted (Z80 only)
     if (result.assemblyAttempted) {
@@ -252,7 +256,7 @@ void RunWorker::run()
     }
 
     if (!result.z80RuntimeOutput.isEmpty()) {
-        emit z80RuntimeOutput(result.z80RuntimeOutput);
+        emit consoleOutput(result.z80RuntimeOutput);
     }
     if (!result.finished && !result.ok) {
         emit errorOccurred(result.errorMessage, result.errorLine);
@@ -273,12 +277,24 @@ void RunWorker::backendDebugState(const DebugState &state)
 
 void RunWorker::backendOutput(const QString &text)
 {
-    queueZ80Output(text);
+    queueOutput(text);
+}
+
+void RunWorker::backendCleared()
+{
+    flushOutput();   // what was printed before the clear comes first
+    emit consoleCleared();
+}
+
+void RunWorker::backendLineWanted(const QString &prompt)
+{
+    flushOutput();   // the prompt must be on the screen before the line is edited
+    emit lineRequested(prompt);
 }
 
 void RunWorker::backendKeyWanted()
 {
-    emit z80InputRequested();
+    emit keyRequested();
 }
 
 void RunWorker::backendSceneChanged()

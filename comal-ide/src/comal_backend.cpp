@@ -19,6 +19,25 @@ ComalBackend::ComalBackend()
         if (host_) host_->backendSceneChanged();
     });
     interp_->setSuspendCallback([this] { reportSuspended(); });
+
+    // The interpreter's console, reported on the thread that prints.
+    QObject::connect(io_, &QtIO::textOutput, [this](const QString &text) {
+        if (host_) host_->backendOutput(text);
+    });
+    QObject::connect(io_, &QtIO::cursorMoved, [this](int row, int column) {
+        if (host_) host_->backendOutput(QStringLiteral("\x1b[%1;%2H").arg(row).arg(column));
+    });
+    QObject::connect(io_, &QtIO::screenCleared, [this] {
+        if (host_) host_->backendCleared();
+    });
+    QObject::connect(io_, &QtIO::inputRequested, [this](const QString &prompt) {
+        if (host_) host_->backendLineWanted(prompt);
+    });
+}
+
+void ComalBackend::provideLine(const QString &line)
+{
+    io()->provideInput(line);
 }
 
 ComalBackend::~ComalBackend()

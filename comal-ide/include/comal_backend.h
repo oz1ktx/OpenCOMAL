@@ -10,14 +10,19 @@ class QtIO;
 
 /// COMAL programs and direct commands, on comal::runtime::Interpreter.
 ///
-/// Owns an interpreter with a QtIO for its console, or uses an external
-/// (persistent) one, which keeps definitions between direct commands.
+/// Owns an interpreter with a QtIO for its console, whose output and input
+/// requests it reports to the host. Or it uses an external (persistent)
+/// interpreter, which keeps definitions between direct commands; the owner of
+/// that one wires its QtIO, because it outlives the backend (a SPAWNed
+/// procedure may still print).
 class ComalBackend final : public ILanguageBackend {
 public:
     ComalBackend();
     ~ComalBackend() override;
 
     BackendRunResult run(const BackendRunContext &ctx) override;
+    ConsoleMode consoleMode() const override { return ConsoleMode::Lines; }
+    void provideLine(const QString &line) override;
 
     /// Variables and Call Stack.
     static DebugState debugLayout();

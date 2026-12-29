@@ -21,6 +21,7 @@ class Z80Backend final : public ILanguageBackend,
                          private IBackendConsoleInput {
 public:
     BackendRunResult run(const BackendRunContext &ctx) override;
+    ConsoleMode consoleMode() const override { return ConsoleMode::Keys; }
 
     /// Registers, Flags, Memory and Disassembly.
     static DebugState debugLayout();

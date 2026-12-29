@@ -201,7 +201,7 @@ void DirectCommandPanel::lineFinished(const QString &line)
     emit lineEntered(line);
 }
 
-void DirectCommandPanel::beginComalProgram()
+void DirectCommandPanel::beginLineProgram()
 {
     if (readingCommand_) {
         lineEditor_.discard();   // the program's output starts where the prompt was
@@ -210,7 +210,7 @@ void DirectCommandPanel::beginComalProgram()
     comalProgram_ = true;
 }
 
-void DirectCommandPanel::endComalProgram()
+void DirectCommandPanel::endProgram()
 {
     if (!readingCommand_) {
         lineEditor_.cancel();
@@ -228,7 +228,7 @@ void DirectCommandPanel::cancelInput()
 
 void DirectCommandPanel::requestLine(const QString &prompt)
 {
-    beginComalProgram();
+    beginLineProgram();
     inputPrompt_ = prompt;
     focusTerminal();
     lineEditor_.begin(output_->screenColumnsCount(), output_->screenLinesCount());
@@ -260,8 +260,11 @@ void DirectCommandPanel::showOutputContextMenu(const QPoint &pos)
 
 void DirectCommandPanel::clearOutput()
 {
-    pendingOutput_.clear();
-    output_->clear();
+    // Through the pty like everything else, so text written before the
+    // clear, but not yet read by the terminal, is cleared too: home, erase
+    // the screen, erase the scrollback.
+    writeTerminal(QStringLiteral("\x1b[H\x1b[2J\x1b[3J"));
+    atLineStart_ = true;
     if (isReadingLine()) {
         writeTerminal(inputPrompt_);
         lineEditor_.restart();

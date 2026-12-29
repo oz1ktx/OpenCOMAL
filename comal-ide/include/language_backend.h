@@ -59,6 +59,12 @@ struct BackendRunResult {
     QString z80RuntimeOutput;
 };
 
+/// How a backend's programs read the console.
+enum class ConsoleMode {
+    Lines,   ///< whole lines, edited in the terminal before Return (COMAL INPUT)
+    Keys,    ///< key by key, the terminal is the program's keyboard (CP/M console)
+};
+
 /// What a backend reports while it runs. Called on the thread that runs the
 /// backend; implemented by RunWorker.
 class IBackendHost {
@@ -68,9 +74,14 @@ public:
     virtual void backendSuspended(int sourceLine) = 0;
     /// The debug state at a pause, reported after backendSuspended().
     virtual void backendDebugState(const DebugState &state) = 0;
-    /// Console output that does not go through QtIO (Z80).
+    /// Console output, including terminal escape sequences.
     virtual void backendOutput(const QString &text) = 0;
-    /// The program waits for a key and none is queued (Z80).
+    /// The program cleared the screen.
+    virtual void backendCleared() = 0;
+    /// The program waits for a line (ConsoleMode::Lines); answer with provideLine().
+    /// @p prompt is the text already shown before it.
+    virtual void backendLineWanted(const QString &prompt) = 0;
+    /// The program waits for a key and none is queued (ConsoleMode::Keys).
     virtual void backendKeyWanted() = 0;
     /// The graphics scene changed (COMAL DRAW).
     virtual void backendSceneChanged() = 0;
@@ -83,6 +94,7 @@ class ILanguageBackend {
 public:
     virtual ~ILanguageBackend() = default;
     virtual BackendRunResult run(const BackendRunContext &ctx) = 0;
+    virtual ConsoleMode consoleMode() const = 0;
 
     void setHost(IBackendHost *host) { host_ = host; }
 
@@ -94,8 +106,10 @@ public:
     virtual void setSingleStep(bool /*enable*/) {}
     virtual void setBreakpoints(const std::vector<int> & /*lines*/) {}
     virtual bool isSuspended() const { return false; }
-    /// Keys typed in the console, for a backend that reads keys (Z80).
+    /// Keys typed in the console (ConsoleMode::Keys).
     virtual void provideKeys(const QByteArray & /*keys*/) {}
+    /// The line asked for with backendLineWanted() (ConsoleMode::Lines).
+    virtual void provideLine(const QString & /*line*/) {}
 
 protected:
     IBackendHost *host_{nullptr};

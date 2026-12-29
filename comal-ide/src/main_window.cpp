@@ -536,19 +536,19 @@ void MainWindow::createPanels()
     connect(directCommand_, &DirectCommandPanel::lineEntered,
             this, &MainWindow::onDirectCommand);
 
-    // A line typed in the console terminal for COMAL INPUT
+    // A line typed in the console terminal for a program that asked for one
     connect(directCommand_, &DirectCommandPanel::inputEntered, this, [this](const QString &line) {
-        if (!worker_ || !worker_->isRunning() || !worker_->io())
+        if (!worker_ || !worker_->isRunning())
             return;
         if (worker_->isSuspended())
             stateLabel_->setText(tr("Paused"));   // Break was pressed during INPUT
-        worker_->io()->provideInput(line);
+        worker_->provideLine(line);
     });
 
-    // Keys typed in the console terminal while a Z80 program runs
+    // Keys typed in the console terminal for a program that reads keys
     connect(directCommand_, &DirectCommandPanel::programKeys, this, [this](const QByteArray &keys) {
         if (worker_ && worker_->isRunning())
-            worker_->provideZ80Keys(keys);
+            worker_->provideKeys(keys);
     });
 
     // GraphicsPanel clear request → clear the persistent scene too
@@ -597,28 +597,19 @@ void MainWindow::restoreDefaultLayout()
 
 void MainWindow::connectRunWorker()
 {
-    auto *io = worker_->io();
-
-    // Only connect I/O signals if this is NOT the persistent I/O
-    // (persistent I/O signals are already connected in MainWindow constructor).
-    // Only COMAL runs have one.
-    if (io && io != persistentIO_) {
-        // Output from the runtime → Direct Command panel
-        connect(io, &QtIO::textOutput,
-                directCommand_, &DirectCommandPanel::appendOutput,
-                Qt::QueuedConnection);
-
-        connect(io, &QtIO::screenCleared, directCommand_, [this]() {
-            directCommand_->clearOutputPanel();
-        }, Qt::QueuedConnection);
-
-        connect(io, &QtIO::cursorMoved, directCommand_, [this](int r, int c) {
-            directCommand_->appendOutput(
-                QString("\033[%1;%2H").arg(r).arg(c));
-        }, Qt::QueuedConnection);
-
-        connect(io, &QtIO::inputRequested, this, &MainWindow::onInputRequested, Qt::QueuedConnection);
-    }
+    // The program's console: output, clear screen, and requests for input.
+    // Queued, so batches of output arrive in order.
+    connect(worker_, &RunWorker::consoleOutput,
+            directCommand_, &DirectCommandPanel::appendOutput, Qt::QueuedConnection);
+    connect(worker_, &RunWorker::consoleCleared,
+            directCommand_, &DirectCommandPanel::clearOutputPanel, Qt::QueuedConnection);
+    connect(worker_, &RunWorker::lineRequested, this, &MainWindow::onInputRequested, Qt::QueuedConnection);
+    // A program is blocked on a key: make sure the console can be typed into.
+    connect(worker_, &RunWorker::keyRequested, this, [this]() {
+        directCommandDock_->show();
+        directCommandDock_->raise();
+        directCommand_->focusTerminal();
+    }, Qt::QueuedConnection);
 
     // Execution finished / error
     connect(worker_, &RunWorker::finished,
@@ -633,18 +624,6 @@ void MainWindow::connectRunWorker()
             this, &MainWindow::onAssemblySucceeded, Qt::QueuedConnection);
     connect(worker_, &RunWorker::assemblyFailed,
             this, &MainWindow::onAssemblyFailed, Qt::QueuedConnection);
-
-    // Z80 runtime output → Direct Command panel
-    connect(worker_, &RunWorker::z80RuntimeOutput,
-            directCommand_, &DirectCommandPanel::appendOutput,
-            Qt::QueuedConnection);
-
-    // A Z80 program is blocked on a key: make sure the console can be typed into.
-    connect(worker_, &RunWorker::z80InputRequested, this, [this]() {
-        directCommandDock_->show();
-        directCommandDock_->raise();
-        directCommand_->focusTerminal();
-    }, Qt::QueuedConnection);
 
     // Graphics scene changed — re-render the graphics panel
     connect(worker_, &RunWorker::sceneChanged, this, [this]() {
@@ -675,10 +654,6 @@ void MainWindow::onRun()
     QString source = editor->text();
     lastActionWasDirectCommand_ = false;
     directCommand_->appendOutput("\n--- RUN ---\n");
-    if (codeEditor_->currentLanguage() == LanguageId::Z80Assembly) {
-        directCommandDock_->show();
-        directCommandDock_->raise();
-    }
     codeEditor_->clearErrorHighlight();
     codeEditor_->clearExecutionHighlight();
     debug_->clearTables();
@@ -705,7 +680,7 @@ void MainWindow::onRun()
 
     stateLabel_->setText(tr("Running"));
     updateRunActionVisual(true);
-    beginProgramConsole(codeEditor_->currentLanguage());
+    beginProgramConsole();
     worker_->start();
 }
 
@@ -740,7 +715,7 @@ void MainWindow::onCpmPrompt()
 
     stateLabel_->setText(tr("Running"));
     updateRunActionVisual(true);
-    beginProgramConsole(LanguageId::Z80Assembly);
+    beginProgramConsole();
     worker_->start();
 }
 
@@ -753,14 +728,14 @@ void MainWindow::onStop()
     }
 }
 
-void MainWindow::beginProgramConsole(LanguageId language)
+void MainWindow::beginProgramConsole()
 {
     // The debug views follow the running program, whatever the editor shows.
-    showLanguageViews(language);
-    // Z80 programs read the keyboard key by key from the terminal (CP/M
-    // console); COMAL programs read whole lines from it (INPUT).
-    if (language != LanguageId::Z80Assembly) {
-        directCommand_->beginComalProgram();
+    showLanguageViews(worker_->language());
+    // A program reads whole lines from the terminal (COMAL INPUT), or the
+    // terminal is its keyboard (CP/M console).
+    if (worker_->consoleMode() == ConsoleMode::Lines) {
+        directCommand_->beginLineProgram();
         return;
     }
     directCommandDock_->show();
@@ -772,7 +747,7 @@ void MainWindow::endProgramConsole()
 {
     if (directCommand_->isProgramKeyboard())
         directCommand_->setProgramKeyboard(false);
-    directCommand_->endComalProgram();
+    directCommand_->endProgram();
     showLanguageViews(codeEditor_->currentLanguage());
 }
 
@@ -853,7 +828,7 @@ void MainWindow::onDirectCommand(const QString &command)
     worker_->setDirectCommand(command);
     stateLabel_->setText(tr("Running"));
     updateRunActionVisual(true);
-    beginProgramConsole(LanguageId::Comal);
+    beginProgramConsole();
     worker_->start();
 }
 
@@ -932,7 +907,7 @@ void MainWindow::startSingleStepRun(const QString &title)
 
     stateLabel_->setText(tr("Stepping"));
     updateRunActionVisual(true);
-    beginProgramConsole(codeEditor_->currentLanguage());
+    beginProgramConsole();
     worker_->start();
 }
 
