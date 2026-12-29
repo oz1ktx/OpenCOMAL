@@ -187,7 +187,8 @@ GSX program without the IDE and saves its screen as a PNG (`-t` traces BDOS and 
 build/libcomal-gsx/gsx-render tests/cpm/gsx/GSXTEST.COM L1 lines.png    # keys L, 1: the first line test
 ```
 
-Digital Research's DR Graph (1983) works too: copy its disk's files to a folder, run `GRAPH.COM` from there, and
+Digital Research's DR Graph (1983) works too: copy its disk's files to a folder, run `GRAPH.COM` from there (some
+archives of it name the file `GRAPH.CPM`: rename it to `GRAPH.COM`), and
 choose `2` and `SAMPLE1` to recall a sample chart, then `9` to display it. Its menus are in the console and the chart
 in the Graphics panel.
 
