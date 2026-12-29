@@ -1,56 +1,69 @@
 #pragma once
 
 #include <QString>
-#include <vector>
+#include <QStringList>
 
 enum class LanguageId {
     Comal,
     Z80Assembly,
 };
 
+/// What the IDE shows and passes on for one language. The main window asks
+/// this instead of checking the language or the file extension itself.
+struct LanguageProfile {
+    LanguageId id;
+    QString name;
+    QStringList sourceExtensions;    ///< edited, and built first if buildStep (".asm")
+    QStringList programExtensions;   ///< run as they are (".com")
+    bool buildStep;                  ///< Assemble and Rebuild actions, Assembly Output dock
+    bool usesCpmSettings;            ///< runs get the CP/M drive folder and CP/M 3 setting
+    bool keywordHelp;                ///< Help panel follows the keyword under the cursor; LSP hover
+};
+
+inline const LanguageProfile &languageProfile(LanguageId language)
+{
+    static const LanguageProfile comal{
+        LanguageId::Comal, QStringLiteral("COMAL"),
+        {".lst", ".cml", ".comal", ".prl", ".prc"}, {},
+        false, false, true,
+    };
+    static const LanguageProfile z80{
+        LanguageId::Z80Assembly, QStringLiteral("Z80 Assembly"),
+        {".asm", ".z80", ".s"}, {".com"},
+        true, true, false,
+    };
+    return language == LanguageId::Z80Assembly ? z80 : comal;
+}
+
+namespace language_detail {
+inline bool endsWithAny(const QString &path, const QStringList &extensions)
+{
+    for (const QString &ext : extensions) {
+        if (path.endsWith(ext, Qt::CaseInsensitive))
+            return true;
+    }
+    return false;
+}
+} // namespace language_detail
+
+/// The language of a file, by its extension. Anything unknown is COMAL.
 inline LanguageId detectLanguageFromFilePath(const QString &filePath)
 {
-    const QString lower = filePath.toLower();
-    if (lower.endsWith(".asm") || lower.endsWith(".z80") || lower.endsWith(".s") || lower.endsWith(".com")) {
+    const LanguageProfile &z80 = languageProfile(LanguageId::Z80Assembly);
+    if (language_detail::endsWithAny(filePath, z80.sourceExtensions)
+        || language_detail::endsWithAny(filePath, z80.programExtensions))
         return LanguageId::Z80Assembly;
-    }
     return LanguageId::Comal;
+}
+
+/// True for a source file that is built before it runs (assembly, not .COM).
+inline bool needsBuild(const QString &filePath)
+{
+    const LanguageProfile &profile = languageProfile(detectLanguageFromFilePath(filePath));
+    return profile.buildStep && language_detail::endsWithAny(filePath, profile.sourceExtensions);
 }
 
 inline bool isComalLanguage(LanguageId language)
 {
     return language == LanguageId::Comal;
-}
-
-/// Configuration for a programming language in the OpenCOMAL IDE.
-struct LanguageProfile {
-    LanguageId id;
-    QString name;
-    std::vector<QString> fileExtensions;  // e.g., [".lst", ".comal"]
-    QString lspServerCommand;              // command to launch LSP server
-    QString formatterType;                 // "comal" or "z80"
-    bool debuggable;                       // supports breakpoints/stepping
-};
-
-/// Get the language profile for the given language ID.
-inline LanguageProfile getLanguageProfile(LanguageId language)
-{
-    if (language == LanguageId::Z80Assembly) {
-        return {
-            LanguageId::Z80Assembly,
-            "Z80 Assembly",
-            {".asm", ".z80", ".s", ".com"},
-            "comal-lsp --language z80",
-            "z80",
-            true
-        };
-    }
-    return {
-        LanguageId::Comal,
-        "COMAL",
-        {".lst", ".comal"},
-        "comal-lsp --language comal",
-        "comal",
-        true
-    };
 }

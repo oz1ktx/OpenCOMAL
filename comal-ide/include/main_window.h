@@ -56,6 +56,8 @@ private:
     void restoreWindowState();
     void applyFontSettingsFromDialog(SettingsDialog *dialog);
     QString currentCpmDrivePath() const;
+    void applyLanguageSettings(LanguageId language);   // the worker gets the language's own settings
+    void showLanguageHelp();                           // the Help panel's start page for the editor's language
     bool reportCpm3() const;
 
     // Central widget
@@ -82,6 +84,7 @@ private:
     RunWorker *worker_{nullptr};
     bool lastActionWasDirectCommand_{false};
     bool assembleOnly_{false};   // the worker assembles without running (Program > Assemble)
+    QString findText_;           // the last text searched for (Find, Find Next)
 
     // Persistent interpreter and I/O backend shared across all worker executions
     // This allows PROCs defined in one run to be callable from direct commands
@@ -142,5 +145,9 @@ private slots:
     
     // Assembly toolbar actions
     void onAssemble();
+    void onFind();
+    void onFindNext();
+    void onQuickReference();
+    void onAbout();
     void onRebuild();
 };

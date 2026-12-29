@@ -1385,6 +1385,22 @@ pb:     db 128, 0
 
 } // namespace
 
+void test_language_detection_by_extension()
+{
+    TEST(language_detection_by_extension);
+    ASSERT_TRUE(detectLanguageFromFilePath("x/HELLO.ASM") == LanguageId::Z80Assembly, ".ASM is not Z80");
+    ASSERT_TRUE(detectLanguageFromFilePath("hello.com") == LanguageId::Z80Assembly, ".com is not Z80");
+    ASSERT_TRUE(detectLanguageFromFilePath("aliens.lst") == LanguageId::Comal, ".lst is not COMAL");
+    ASSERT_TRUE(detectLanguageFromFilePath("notes.txt") == LanguageId::Comal, "unknown files must be COMAL");
+    ASSERT_TRUE(needsBuild("hello.s") && needsBuild("HELLO.Z80"), "assembly sources must be built");
+    ASSERT_TRUE(!needsBuild("HELLO.COM") && !needsBuild("aliens.lst") && !needsBuild(""),
+                "only assembly sources are built");
+    ASSERT_TRUE(languageProfile(LanguageId::Z80Assembly).usesCpmSettings
+                    && !languageProfile(LanguageId::Comal).usesCpmSettings,
+                "only Z80 runs take the CP/M settings");
+    PASS();
+}
+
 int main()
 {
     const std::filesystem::path tmpDir = std::filesystem::temp_directory_path() / "opencomal-z80-tests";
@@ -1392,6 +1408,7 @@ int main()
     std::filesystem::create_directories(tmpDir, ec);
 
     std::cout << "Running Z80 backend BDOS tests\n";
+    test_language_detection_by_extension();
     test_assemble_source_and_run(tmpDir);
     test_assembly_prefers_editor_buffer_over_disk_file(tmpDir);
     test_assemble_only_writes_com_next_to_source(tmpDir);

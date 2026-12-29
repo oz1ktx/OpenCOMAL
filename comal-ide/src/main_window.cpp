@@ -21,6 +21,9 @@
 #include <QIcon>
 #include <QKeySequence>
 #include <QFileDialog>
+#include <QInputDialog>
+#include <QLineEdit>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPixmap>
 #include <QSettings>
@@ -177,7 +180,7 @@ MainWindow::MainWindow(QWidget *parent)
     codeEditor_->setLspClient(lspClient_);
     connect(lspClient_, &ComalLspClient::hoverReceived, this,
             [this](const QString &, const QJsonObject &hover) {
-                if (codeEditor_->currentLanguage() != LanguageId::Comal) {
+                if (!languageProfile(codeEditor_->currentLanguage()).keywordHelp) {
                     return;
                 }
                 const QString hoverText = extractHoverText(hover);
@@ -206,8 +209,6 @@ void MainWindow::createMenus()
     fileMenu->addAction(tr("&Save"), QKeySequence::Save, this, &MainWindow::onSave);
     fileMenu->addAction(tr("Save &As..."), this, &MainWindow::onSaveAs);
     fileMenu->addSeparator();
-    fileMenu->addAction(tr("Recent Files"))->setEnabled(false);
-    fileMenu->addSeparator();
     fileMenu->addAction(tr("&Close"), QKeySequence::Close, this, &MainWindow::onCloseTab);
     fileMenu->addAction(tr("E&xit"), QKeySequence::Quit, this, &QWidget::close);
 
@@ -230,7 +231,8 @@ void MainWindow::createMenus()
         if (auto *e = codeEditor_->currentEditor()) e->paste();
     });
     editMenu->addSeparator();
-    editMenu->addAction(tr("&Find/Replace..."), QKeySequence::Find, this, []{});
+    editMenu->addAction(tr("&Find..."), QKeySequence::Find, this, &MainWindow::onFind);
+    editMenu->addAction(tr("Find &Next"), QKeySequence::FindNext, this, &MainWindow::onFindNext);
     editMenu->addSeparator();
     editMenu->addAction(tr("Format &Source"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F), this, &MainWindow::onFormatSource);
     editMenu->addSeparator();
@@ -282,16 +284,13 @@ void MainWindow::createMenus()
 
     // Settings
     auto *settingsMenu = menuBar()->addMenu(tr("&Settings"));
-    settingsMenu->addAction(tr("&Fonts && Colors..."), this, &MainWindow::onSettings);
-    settingsMenu->addSeparator();
-    settingsMenu->addAction(tr("&Editor Preferences..."))->setEnabled(false);
-    settingsMenu->addAction(tr("&Key Bindings..."))->setEnabled(false);
+    settingsMenu->addAction(tr("&Preferences..."), this, &MainWindow::onSettings);
 
     // Help
     auto *helpMenu = menuBar()->addMenu(tr("&Help"));
-    helpMenu->addAction(tr("COMAL &Quick Reference"), this, []{});
+    helpMenu->addAction(tr("&Quick Reference"), QKeySequence::HelpContents, this, &MainWindow::onQuickReference);
     helpMenu->addSeparator();
-    helpMenu->addAction(tr("&About OpenCOMAL IDE"), this, []{});
+    helpMenu->addAction(tr("&About OpenCOMAL IDE"), this, &MainWindow::onAbout);
 }
 
 // ── Toolbar ─────────────────────────────────────────────────────────
@@ -398,13 +397,11 @@ void MainWindow::updateRunActionVisual(bool running)
 
 void MainWindow::updateLanguageViews(const QString &filePath)
 {
-    const QString lower = filePath.toLower();
-    const bool isAssembly = lower.endsWith(".asm") || lower.endsWith(".z80") || lower.endsWith(".s");
-    
+    const bool build = needsBuild(filePath);
     if (assembleAction_)
-        assembleAction_->setVisible(isAssembly);
+        assembleAction_->setVisible(build);
     if (rebuildAction_)
-        rebuildAction_->setVisible(isAssembly);
+        rebuildAction_->setVisible(build);
 
     // While a program runs, its views stay (see beginProgramConsole).
     if (!(worker_ && worker_->isRunning()))
@@ -415,15 +412,18 @@ void MainWindow::showLanguageViews(LanguageId language)
 {
     if (!debug_ || !assemblyOutputDock_)
         return;
-    const bool z80 = language == LanguageId::Z80Assembly;
+    // The Assembly Output dock belongs to languages with a build step. Hiding
+    // it remembers whether it was open, for the next language that has one.
+    const bool build = languageProfile(language).buildStep;
+    const bool hadBuild = languageProfile(viewLanguage_).buildStep;
     debug_->showTables(BackendFactory::debugLayout(language));
-    if (!z80 && viewLanguage_ == LanguageId::Z80Assembly) {
+    if (!build && hadBuild) {
         assemblyOutputWanted_ = assemblyOutputDock_->isVisible();
         assemblyOutputDock_->hide();
-    } else if (z80 && viewLanguage_ != LanguageId::Z80Assembly && assemblyOutputWanted_) {
+    } else if (build && !hadBuild && assemblyOutputWanted_) {
         assemblyOutputDock_->show();
     }
-    assemblyOutputDock_->toggleViewAction()->setVisible(z80);
+    assemblyOutputDock_->toggleViewAction()->setVisible(build);
     viewLanguage_ = language;
 }
 
@@ -514,16 +514,12 @@ void MainWindow::createPanels()
 
     // Contextual keyword help from editor cursor position (independent of LSP hover).
     connect(codeEditor_, &CodeEditorPanel::keywordUnderCursorChanged, this, [this](const QString &keyword) {
-        if (codeEditor_->currentLanguage() == LanguageId::Comal) {
+        if (languageProfile(codeEditor_->currentLanguage()).keywordHelp) {
             help_->showKeywordHelp(keyword);
         }
     });
     connect(codeEditor_, &CodeEditorPanel::currentFileChanged, this, [this](const QString &) {
-        if (codeEditor_->currentLanguage() == LanguageId::Comal) {
-            help_->showKeywordHelp(QString());
-            return;
-        }
-        help_->showAssemblyHelpPlaceholder();
+        showLanguageHelp();
     });
 
     // Assembly output — bottom (tabbed with direct command)
@@ -669,8 +665,7 @@ void MainWindow::onRun()
     worker_->setGraphicsScene(persistentScene_.get());
     worker_->setLanguage(codeEditor_->currentLanguage());
     worker_->setProgramPath(codeEditor_->currentFilePath());
-    worker_->setCpmDrivePath(currentCpmDrivePath());
-    worker_->setCpm3(reportCpm3());
+    applyLanguageSettings(codeEditor_->currentLanguage());
     worker_->setSource(source);
     {
         auto bps = codeEditor_->breakpointsForCurrentFile();
@@ -825,8 +820,6 @@ void MainWindow::onDirectCommand(const QString &command)
     }
     debug_->clearTables();
     worker_->setProgramPath(codeEditor_->currentFilePath());
-    worker_->setCpmDrivePath(currentCpmDrivePath());
-    worker_->setCpm3(reportCpm3());
     worker_->setDirectCommand(command);
     stateLabel_->setText(tr("Running"));
     updateRunActionVisual(true);
@@ -897,8 +890,7 @@ void MainWindow::startSingleStepRun(const QString &title)
     worker_->setGraphicsScene(persistentScene_.get());
     worker_->setLanguage(codeEditor_->currentLanguage());
     worker_->setProgramPath(codeEditor_->currentFilePath());
-    worker_->setCpmDrivePath(currentCpmDrivePath());
-    worker_->setCpm3(reportCpm3());
+    applyLanguageSettings(codeEditor_->currentLanguage());
     worker_->setSource(source);
     {
         auto bps = codeEditor_->breakpointsForCurrentFile();
@@ -1084,6 +1076,72 @@ void MainWindow::applyFontSettingsFromDialog(SettingsDialog *dialog)
     }
 }
 
+void MainWindow::applyLanguageSettings(LanguageId language)
+{
+    // Each language gets only its own settings: COMAL runs know nothing of CP/M.
+    if (languageProfile(language).usesCpmSettings) {
+        worker_->setCpmDrivePath(currentCpmDrivePath());
+        worker_->setCpm3(reportCpm3());
+    }
+}
+
+void MainWindow::showLanguageHelp()
+{
+    if (languageProfile(codeEditor_->currentLanguage()).keywordHelp)
+        help_->showKeywordHelp(QString());
+    else
+        help_->showAssemblyHelpPlaceholder();
+}
+
+void MainWindow::onQuickReference()
+{
+    showLanguageHelp();
+    helpDock_->show();
+    helpDock_->raise();
+}
+
+void MainWindow::onFind()
+{
+    auto *editor = codeEditor_->currentEditor();
+    if (!editor)
+        return;
+    bool ok = false;
+    const QString initial = editor->hasSelectedText() ? editor->selectedText() : findText_;
+    const QString text = QInputDialog::getText(this, tr("Find"), tr("Find:"), QLineEdit::Normal, initial, &ok);
+    if (!ok || text.isEmpty())
+        return;
+    findText_ = text;
+    // Search from the start of the selection, so the selected text itself is found first.
+    if (editor->hasSelectedText()) {
+        int line = 0, index = 0, endLine = 0, endIndex = 0;
+        editor->getSelection(&line, &index, &endLine, &endIndex);
+        editor->setCursorPosition(line, index);
+    }
+    onFindNext();
+}
+
+void MainWindow::onFindNext()
+{
+    auto *editor = codeEditor_->currentEditor();
+    if (!editor)
+        return;
+    if (findText_.isEmpty()) {
+        onFind();
+        return;
+    }
+    // From the cursor, which is after the last match; wraps at the end.
+    if (!editor->findFirst(findText_, false, false, false, true))
+        statusBar()->showMessage(tr("\"%1\" not found").arg(findText_), 5000);
+}
+
+void MainWindow::onAbout()
+{
+    QMessageBox::about(this, tr("About OpenCOMAL IDE"),
+        tr("<h3>OpenCOMAL IDE</h3>"
+           "<p>COMAL programs, Z80 assembly and CP/M-80 programs in one IDE.</p>"
+           "<p><a href=\"https://github.com/oz1ktx/OpenCOMAL\">github.com/oz1ktx/OpenCOMAL</a></p>"));
+}
+
 QString MainWindow::currentCpmDrivePath() const
 {
     QSettings settings("OpenCOMAL", "IDE");
@@ -1187,8 +1245,7 @@ void MainWindow::onAssemble()
     }
     auto *editor = codeEditor_->currentEditor();
     const QString path = codeEditor_->currentFilePath();
-    if (!editor || path.isEmpty() || path.endsWith(QLatin1String(".com"), Qt::CaseInsensitive)
-        || detectLanguageFromFilePath(path) != LanguageId::Z80Assembly)
+    if (!editor || !needsBuild(path))
         return;
 
     lastActionWasDirectCommand_ = false;

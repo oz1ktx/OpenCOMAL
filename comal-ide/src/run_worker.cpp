@@ -222,12 +222,8 @@ void RunWorker::run()
         return;
     }
 
-    // Emit assemblyStarted signal for Z80 assembly files
-    const QString lowerPath = programPath_.toLower();
-    if ((lowerPath.endsWith(".asm") || lowerPath.endsWith(".z80") || lowerPath.endsWith(".s")) 
-        && language_ == LanguageId::Z80Assembly) {
+    if (needsBuild(programPath_) && language_ == LanguageId::Z80Assembly)
         emit assemblyStarted(programPath_);
-    }
 
     BackendRunContext ctx;
     ctx.source = source_;

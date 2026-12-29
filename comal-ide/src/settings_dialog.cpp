@@ -3,6 +3,7 @@
 
 #include <qtermwidget.h>
 
+#include <QTabWidget>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -40,7 +41,7 @@ SettingsDialog::SettingsDialog(QWidget *parent)
 {
     setWindowTitle(tr("Settings"));
     setModal(true);
-    resize(560, 380);
+    resize(560, 340);
 
     createWidgets();
     connectSignals();
@@ -50,6 +51,14 @@ SettingsDialog::SettingsDialog(QWidget *parent)
 void SettingsDialog::createWidgets()
 {
     auto *mainLayout = new QVBoxLayout(this);
+    auto *tabs = new QTabWidget(this);
+    mainLayout->addWidget(tabs);
+
+    // One page for the IDE's look, then one per language backend that has
+    // settings of its own (only CP/M so far).
+    auto *appearancePage = new QWidget(tabs);
+    auto *appearanceLayout = new QVBoxLayout(appearancePage);
+    tabs->addTab(appearancePage, tr("Fonts && Colours"));
 
     // ── Editor Font Group ────────────────────────────────────────────
     auto *editorGroup = new QGroupBox(tr("Editor Font"), this);
@@ -69,7 +78,7 @@ void SettingsDialog::createWidgets()
     editorLayout->addWidget(editorSizeLabel, 1, 0);
     editorLayout->addWidget(editorFontSizeSpinBox_, 1, 1);
 
-    mainLayout->addWidget(editorGroup);
+    appearanceLayout->addWidget(editorGroup);
 
     // ── Output Panel Font Group ──────────────────────────────────────
     auto *outputGroup = new QGroupBox(tr("Output Panel"), this);
@@ -98,10 +107,15 @@ void SettingsDialog::createWidgets()
     outputLayout->addWidget(colorSchemeLabel, 2, 0);
     outputLayout->addWidget(colorSchemeCombo_, 2, 1);
 
-    mainLayout->addWidget(outputGroup);
+    appearanceLayout->addWidget(outputGroup);
+    appearanceLayout->addStretch();
 
-    // ── CP/M Drive Mapping Group ──────────────────────────────────────
-    auto *cpmGroup = new QGroupBox(tr("CP/M Drive Mapping"), this);
+    auto *cpmPage = new QWidget(tabs);
+    auto *cpmPageLayout = new QVBoxLayout(cpmPage);
+    tabs->addTab(cpmPage, tr("CP/M"));
+
+    // ── CP/M drive A: ──
+    auto *cpmGroup = new QGroupBox(tr("Drive A:"), this);
     auto *cpmLayout = new QGridLayout(cpmGroup);
 
     auto *cpmLabel = new QLabel(tr("Host folder:"), this);
@@ -113,7 +127,7 @@ void SettingsDialog::createWidgets()
     cpmLayout->addWidget(browseCpmDrivePathButton_, 0, 2);
 
     auto *cpmHint = new QLabel(
-        tr("Z80/CP-M file operations will read and write files in this folder when set."), this);
+        tr("CP/M programs and the A> prompt use this folder as drive A:, and its subfolders B to P as drives B: to P:."), this);
     cpmHint->setWordWrap(true);
     cpmLayout->addWidget(cpmHint, 1, 0, 1, 3);
 
@@ -122,10 +136,10 @@ void SettingsDialog::createWidgets()
         tr("Programs written for CP/M 3 check the version and refuse to run on CP/M 2.2."));
     cpmLayout->addWidget(cpm3CheckBox_, 2, 0, 1, 3);
 
-    mainLayout->addWidget(cpmGroup);
+    cpmPageLayout->addWidget(cpmGroup);
+    cpmPageLayout->addStretch();
 
     // ── Buttons ──────────────────────────────────────────────────────
-    mainLayout->addStretch();
 
     auto *buttonLayout = new QHBoxLayout;
     okButton_ = new QPushButton(tr("OK"), this);

@@ -36,7 +36,7 @@ bash tests/run_tests.sh                               # COMAL program tests only
 | `libcomal-graphics/` | 13 DRAW commands, scene model. |
 | `libcomal-sound/` | TONE and PLAY: one `Player` per process, FluidSynth for tunes (ABC notation subset) and its audio output, TONE samples mixed in by `Player::render()`. See its README. `COMAL_FLUID_AUDIO_DRIVER=none` plays silently in real time (tests). |
 | `comal-lsp/` | LSP server for COMAL. |
-| `comal-ide/` | Qt6 IDE: `main_window.cpp`, `code_editor_panel.cpp`, `run_worker.cpp` (runs a backend on a thread, forwards Stop/Break/Continue to it), `language_backend.h` (`ILanguageBackend`, `IBackendHost`) with `comal_backend.cpp` and `z80_backend.cpp` (each owns its execution control; plan in `docs/IDE_BACKENDS.md`), `assembly_output_panel.cpp`, `direct_command_panel.cpp` (console, uses qtermwidget). |
+| `comal-ide/` | Qt6 IDE: `main_window.cpp`, `code_editor_panel.cpp`, `run_worker.cpp` (runs a backend on a thread, forwards Stop/Break/Continue to it), `language_backend.h` (`ILanguageBackend`, `IBackendHost`) with `comal_backend.cpp` and `z80_backend.cpp` (each owns its execution control; plan in `docs/IDE_BACKENDS.md`), `language_profile.h` (per-language extensions and UI: build step, CP/M settings, keyword help; the only extension check), `assembly_output_panel.cpp`, `direct_command_panel.cpp` (console, uses qtermwidget). |
 | `third_party/` | Git submodules: `Z80`, `Zeta`, `sjasmplus`. Do not edit them. |
 | `tests/` | `programs/` (numbered `.lst`), `programs-nonum/`, `assembly/` (`.asm` + `demo.com`), `cpm/` (original CP/M binaries), `run_tests.sh`. |
 

@@ -26,7 +26,7 @@ This is a modern C++20 reconstruction of OpenCOMAL, originally built for microco
 - **Windows support** — Currently Linux/Unix only; Windows port requires Qt I/O abstraction work
 - **Conditional breakpoints** — Basic breakpoint support only; conditional variants planned
 - **CP/M compatibility** — Drives are host folders, so programs that need disk images, direct sector access or specific hardware will not run
-- **Find/Replace** — Editor has syntax highlighting and navigation but not Find/Replace (future enhancement)
+- **Replace** — Edit → Find and Find Next (F3) search the editor; there is no Replace yet
 
 
 ## Building

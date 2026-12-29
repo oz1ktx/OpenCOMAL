@@ -74,9 +74,17 @@ Each step is committed on its own with all tests passing.
    direct commands keeps its direct wiring in the main window, because it outlives a worker (a SPAWNed
    procedure can print after the command). The panel clears the screen with escape codes through the pty,
    so a clear stays in order with the text before it.
-4. **UI contributions per backend**: actions, docks, settings page, help. CP/M settings leave COMAL runs.
+4. **UI contributions per backend.** ✅ `LanguageProfile` (`language_profile.h`) describes each language: its
+   source and program extensions, whether it has a build step (Assemble and Rebuild, the Assembly Output
+   dock), whether runs get the CP/M settings, and whether the Help panel follows keywords (and LSP hover).
+   `detectLanguageFromFilePath()` and `needsBuild()` are the only extension checks; the main window and
+   `RunWorker` ask them. COMAL runs and direct commands no longer get the CP/M settings
+   (`MainWindow::applyLanguageSettings`). The Settings dialog has a page for fonts and colours and one for
+   CP/M. Find and Find Next (F3), Quick Reference (F1, the Help panel for the current language) and About
+   work; the disabled Recent Files, Editor Preferences and Key Bindings entries are gone. The CP/M Command
+   Prompt stays in the Program menu for every language: it does not depend on the file being edited.
 5. **Merge `onRun` and `startSingleStepRun`.**
 
-Cleanups to fold in along the way: delete the unused `IDebugAdapter`; keep one file-extension check; make
-Assemble assemble without running (done); make the no-op menu entries work or remove
-them.
+Cleanups folded in along the way (all done): delete the unused `IDebugAdapter`; keep one file-extension
+check; make Assemble assemble without running (it writes `NAME.COM` next to the source); make the no-op
+menu entries work or remove them.
