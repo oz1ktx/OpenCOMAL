@@ -95,6 +95,13 @@ public:
     }
 };
 
+/// What a BDOS extension may use during a call: memory, and the console.
+class IBdosServices : public IZ80Memory {
+public:
+    /// Text to the console, as if the program had written it with BDOS 2.
+    virtual void consoleWrite(const std::string& text) = 0;
+};
+
 /// BDOS functions beyond CP/M's own, such as GSX graphics (function 115),
 /// implemented outside this library. Called on the thread that runs the Z80.
 class IBdosExtension {
@@ -102,7 +109,7 @@ public:
     virtual ~IBdosExtension() = default;
     virtual bool handlesBdosFunction(std::uint8_t function) const = 0;
     /// The call, with DE as the program passed it. Returns HL (A = L, B = H).
-    virtual std::uint16_t bdosCall(std::uint8_t function, std::uint16_t de, IZ80Memory& memory) = 0;
+    virtual std::uint16_t bdosCall(std::uint8_t function, std::uint16_t de, IBdosServices& services) = 0;
     /// A program is about to start at 0100h (once per program, before its
     /// RSXs are loaded). The extension may change memory, for example to
     /// skip a loader that would load the extension's own code from disk.

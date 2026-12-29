@@ -15,7 +15,7 @@ graphics: it only offers `IBdosExtension`, a hook for BDOS functions it does not
 | `skipGengrafLoader` | GENGRAF puts a loader in front of GSX programs that loads `GSX.SYS` and the driver from disk. It ends by moving the real program down to 0100h with a copy loop; the address of the program is read from that code (`LXI H,0480h` in GSXTEST). With GSX already present, the program is moved down before the loader runs. |
 | `RecordingGsxDevice` | Lists the calls, for tests. |
 | `RasterGsxDevice` (`comal-gsx-raster`, needs Qt GUI) | 640×400 `QImage`, drawn without antialiasing. Each primitive is drawn into two masks (its pixels, and its pattern's 1 bits), then combined with the screen by write mode: replace (1 bits in the colour, 0 bits in colour 0), transparent, XOR, erase (0 bits in colour 0). Thread-safe `frame()` and `takeChanged()` for the IDE. |
-| `gsx-render` | Runs a GSX program headless with given keys and saves the screen as PNG. |
+| `gsx-render` | Runs a GSX program headless with given keys and saves the screen as PNG. The run ends when the program waits for a key after the last one, or polls 100000 times; `-t` traces BDOS and GSX calls. |
 
 ## Choices
 
@@ -30,13 +30,26 @@ graphics: it only offers `IBdosExtension`, a hook for BDOS functions it does not
   have no outline, so XOR fills stay correct. Polygons are filled odd-even.
 - **Text** uses the system's fixed-width font. Function 12 asks for a character height (baseline to the top of a
   capital); the engine picks the largest cell whose capitals are not taller, at least 10 pixels.
-- **Unsupported calls** (escapes, input, cell array inquiries) return no values, which programs take as "not
-  supported". Cell arrays draw their outline.
+- **Counts**: functions with a fixed number of inputs (the attribute setters, function 14, escapes) read them
+  whatever CONTRL[3] says, because some programs leave it at 0 (DR Graph sets its palette that way). Only Open
+  Workstation, text and polygons use the counts.
+- **Text screen escapes** (function 5) write VT100 sequences to the console through `IBdosServices::consoleWrite`,
+  for a 24×80 screen: cursor up/down/left/right, home, position (11) and where it is (15, tracked by the engine),
+  clear to end of screen and line, text (12), reverse video. Entering and leaving graphics mode change nothing: the
+  graphics have their own panel.
+- **Unsupported calls** (input, cell array inquiries, hard copy, graphics cursor) return no values, which programs
+  take as "not supported". Cell arrays draw their outline.
 
-## Not yet (phase 2)
+## Tried with
 
-Text screen escapes (function 5), input (locator, valuator, choice, string; function 33), cell arrays, and other
-devices (plotter 11, printer 21, metafile 31).
+- John Elliott's GSXTEST (`tests/cpm/gsx`, the CTests).
+- Digital Research's DR Graph 1.0 (1983, not in the repository: its licence is unclear). Menus through the escapes,
+  charts in lines, filled bars with patterns, and its own stroked lettering; it sets its palette with function 14.
+
+## Not yet
+
+Input (locator, valuator, choice, string; function 33), cell arrays, and other devices (plotter 11, printer 21,
+metafile 31).
 
 ## Tests
 

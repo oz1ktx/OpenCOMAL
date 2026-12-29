@@ -101,8 +101,8 @@ bash tests/run_tests.sh                               # COMAL program tests only
 - Tests: `comal-ide/tests/test_z80_com_loader.cpp` and `test_z80_backend_bdos.cpp` (CTest
   names `z80_com_loader` and `z80_backend_bdos`). Check runtime output through `z80RuntimeOutput`, not `errorMessage`.
   The `cpm_*` CTests run original CP/M binaries from `tests/cpm/` through `cpm-run` and match on their output.
-- GSX: libcomal-cpm only has the generic `IBdosExtension` hook (`RunRequest::bdosExtensions`: extra BDOS functions, and `programStarting` when a
-  program is about to run at 0100h). All graphics code is in `libcomal-gsx`. `Z80Backend` owns a `RasterGsxDevice`; `RunWorker` polls it
+- GSX: libcomal-cpm only has the generic `IBdosExtension` hook (`RunRequest::bdosExtensions`: extra BDOS functions, given `IBdosServices`
+  (memory and `consoleWrite`), and `programStarting` when a program is about to run at 0100h). All graphics code is in `libcomal-gsx`. `Z80Backend` owns a `RasterGsxDevice`; `RunWorker` polls it
   (`ILanguageBackend::takeGraphicsFrame`) on its output timer and emits `graphicsFrame`, shown by `GraphicsPanel::showFrame`.
   Test: `gsx` (engine, GENGRAF, GSXTEST pixels). Headless GSXTEST runs use CP/M 3, because under 2.2 it busy-waits for keys.
 - Keep `sjasmplus` behind the adapter. Its ZX Spectrum features should not leak into OpenCOMAL.

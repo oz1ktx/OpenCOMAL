@@ -152,12 +152,20 @@ struct Z80Machine {
     bool programStartNotified{false};      // the extensions have seen the program at 0100h
 };
 
-/// Z80 memory for BDOS extensions.
-class MachineMemory final : public IZ80Memory {
+void bdosProgramOut(Z80Machine& machine, std::uint8_t ch);
+
+/// Z80 memory and the console, for BDOS extensions.
+class MachineMemory final : public IBdosServices {
 public:
     explicit MachineMemory(Z80Machine& machine) : machine_(machine) {}
     std::uint8_t read(std::uint16_t address) const override { return machine_.memory[address]; }
     void write(std::uint16_t address, std::uint8_t value) override { machine_.memory[address] = value; }
+    void consoleWrite(const std::string& text) override
+    {
+        for (const char ch : text) {
+            bdosProgramOut(machine_, static_cast<std::uint8_t>(ch));
+        }
+    }
 
 private:
     Z80Machine& machine_;

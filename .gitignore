@@ -42,3 +42,6 @@ Thumbs.db
 
 # Assembler output written next to the source by the IDE and cpm-run
 .opencomal-build/
+
+# DR Graph disk (licence unclear): kept locally for GSX testing, never committed
+third_party/DR-Graph*/

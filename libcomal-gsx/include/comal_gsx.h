@@ -112,8 +112,13 @@ public:
     explicit GsxEngine(IGsxDevice& device);
 
     /// One BDOS 115 call: @p parameterBlock is DE, the address of the five
-    /// array addresses CONTRL, INTIN, PTSIN, INTOUT, PTSOUT.
-    void call(std::uint16_t parameterBlock, cpm::IZ80Memory& memory);
+    /// array addresses CONTRL, INTIN, PTSIN, INTOUT, PTSOUT. The text screen
+    /// escapes write VT100 sequences to the console.
+    void call(std::uint16_t parameterBlock, cpm::IBdosServices& services);
+
+    /// The text screen the escapes address (function 5).
+    static constexpr int kTextRows = 24;
+    static constexpr int kTextColumns = 80;
 
     bool isOpen() const { return open_; }
     static constexpr int kColours = 16;
@@ -121,6 +126,7 @@ public:
 private:
     struct Call;
     void openWorkstation(Call& c);
+    void escape(Call& c, cpm::IBdosServices& services);
     void writeWorkstationInfo(Call& c);
     void drawPolyline(const std::vector<Point>& points, const LineStyle& style);
     void drawFilled(const std::vector<Point>& points);
@@ -154,6 +160,8 @@ private:
     Interior fillInterior_{Interior::Hollow};
     int fillIndex_{1};
     WriteMode writeMode_{WriteMode::Replace};
+    int cursorRow_{1};      // text screen, 1-based, as far as the escapes moved it
+    int cursorColumn_{1};
 };
 
 /// If the program at 0100h starts with the loader GENGRAF puts in front of
@@ -170,7 +178,7 @@ public:
     static constexpr std::uint8_t kBdosFunction = 115;
 
     bool handlesBdosFunction(std::uint8_t function) const override { return function == kBdosFunction; }
-    std::uint16_t bdosCall(std::uint8_t function, std::uint16_t de, cpm::IZ80Memory& memory) override;
+    std::uint16_t bdosCall(std::uint8_t function, std::uint16_t de, cpm::IBdosServices& services) override;
     void programStarting(cpm::IZ80Memory& memory) override;
 
     const GsxEngine& engine() const { return engine_; }

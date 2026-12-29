@@ -89,6 +89,9 @@ struct GsxEngine::Call {
 
     int contrlWord(int i) const { return signedWord(memory.readWord(static_cast<std::uint16_t>(contrl + 2 * i))); }
     int intIn(int i) const { return signedWord(memory.readWord(static_cast<std::uint16_t>(intin + 2 * i))); }
+    /// For Open Workstation, whose INTIN may be shorter. Functions with a
+    /// fixed number of inputs read them without looking at the count, which
+    /// some programs (DR Graph) leave at 0.
     int intIn(int i, int fallback) const { return i < nintin ? intIn(i) : fallback; }
     int ptsInX(int i) const { return signedWord(memory.readWord(static_cast<std::uint16_t>(ptsin + 4 * i))); }
     int ptsInY(int i) const { return signedWord(memory.readWord(static_cast<std::uint16_t>(ptsin + 4 * i + 2))); }
@@ -179,7 +182,7 @@ int validFillIndex(Interior interior, int index)
 
 // ── The call ──
 
-void GsxEngine::call(std::uint16_t parameterBlock, cpm::IZ80Memory& memory)
+void GsxEngine::call(std::uint16_t parameterBlock, cpm::IBdosServices& memory)
 {
     Call c{memory,
            memory.readWord(parameterBlock),
@@ -216,8 +219,7 @@ void GsxEngine::call(std::uint16_t parameterBlock, cpm::IZ80Memory& memory)
         device_.update();
         break;
     case kEscape:
-        // Text screen and cursor control: not yet. No values returned tells
-        // the program the escape is not supported.
+        escape(c, memory);
         break;
     case kPolyline:
         if (c.nptsin >= 2) {
@@ -265,14 +267,14 @@ void GsxEngine::call(std::uint16_t parameterBlock, cpm::IZ80Memory& memory)
         break;
     }
     case kTextDirection:
-        textAngle_ = ((c.intIn(0, 0) % 3600) + 3600) % 3600;
+        textAngle_ = ((c.intIn(0) % 3600) + 3600) % 3600;
         c.setIntOut(0, textAngle_);
         break;
     case kSetColour: {
-        const int index = c.intIn(0, -1);
+        const int index = c.intIn(0);
         if (index >= 0 && index < kColours) {
             for (int i = 0; i < 3; ++i) {
-                requested_[index][i] = std::clamp(c.intIn(i + 1, 0), 0, 1000);
+                requested_[index][i] = std::clamp(c.intIn(i + 1), 0, 1000);
             }
             palette_[index] = Rgb{toByte(requested_[index][0]), toByte(requested_[index][1]),
                                   toByte(requested_[index][2])};
@@ -280,7 +282,7 @@ void GsxEngine::call(std::uint16_t parameterBlock, cpm::IZ80Memory& memory)
         break;
     }
     case kLineType:
-        lineType_ = validLineType(c.intIn(0, 1));
+        lineType_ = validLineType(c.intIn(0));
         c.setIntOut(0, lineType_);
         break;
     case kLineWidth:
@@ -288,11 +290,11 @@ void GsxEngine::call(std::uint16_t parameterBlock, cpm::IZ80Memory& memory)
         c.setPtsOut(0, toNdcX(lineWidth_), 0);
         break;
     case kLineColour:
-        lineColour_ = validColour(c.intIn(0, 1));
+        lineColour_ = validColour(c.intIn(0));
         c.setIntOut(0, lineColour_);
         break;
     case kMarkerType:
-        markerType_ = validMarkerType(c.intIn(0, 3));
+        markerType_ = validMarkerType(c.intIn(0));
         c.setIntOut(0, markerType_);
         break;
     case kMarkerHeight:
@@ -300,34 +302,34 @@ void GsxEngine::call(std::uint16_t parameterBlock, cpm::IZ80Memory& memory)
         c.setPtsOut(0, toNdcX(markerHeight_), toNdcY(markerHeight_));
         break;
     case kMarkerColour:
-        markerColour_ = validColour(c.intIn(0, 1));
+        markerColour_ = validColour(c.intIn(0));
         c.setIntOut(0, markerColour_);
         break;
     case kTextFont:
         c.setIntOut(0, 1);   // one font
         break;
     case kTextColour:
-        textColour_ = validColour(c.intIn(0, 1));
+        textColour_ = validColour(c.intIn(0));
         c.setIntOut(0, textColour_);
         break;
     case kFillInterior:
-        fillInterior_ = validInterior(c.intIn(0, 0));
+        fillInterior_ = validInterior(c.intIn(0));
         fillIndex_ = validFillIndex(fillInterior_, fillIndex_);
         c.setIntOut(0, static_cast<int>(fillInterior_));
         break;
     case kFillIndex:
-        fillIndex_ = validFillIndex(fillInterior_, c.intIn(0, 1));
+        fillIndex_ = validFillIndex(fillInterior_, c.intIn(0));
         c.setIntOut(0, fillIndex_);
         break;
     case kFillColour:
-        fillColour_ = validColour(c.intIn(0, 1));
+        fillColour_ = validColour(c.intIn(0));
         c.setIntOut(0, fillColour_);
         break;
     case kInquireColour: {
-        const int index = c.intIn(0, -1);
+        const int index = c.intIn(0);
         if (index >= 0 && index < kColours) {
             c.setIntOut(0, index);
-            const bool realized = c.intIn(1, 0) != 0;
+            const bool realized = c.intIn(1) != 0;
             for (int i = 0; i < 3; ++i) {
                 const std::uint8_t byte = i == 0 ? palette_[index].r : i == 1 ? palette_[index].g : palette_[index].b;
                 c.setIntOut(i + 1, realized ? static_cast<int>(std::lround(byte * 1000.0 / 255.0)) : requested_[index][i]);
@@ -336,7 +338,7 @@ void GsxEngine::call(std::uint16_t parameterBlock, cpm::IZ80Memory& memory)
         break;
     }
     case kWriteMode: {
-        const int mode = c.intIn(0, 1);
+        const int mode = c.intIn(0);
         writeMode_ = mode >= 1 && mode <= 4 ? static_cast<WriteMode>(mode) : WriteMode::Replace;
         c.setIntOut(0, static_cast<int>(writeMode_));
         break;
@@ -349,6 +351,56 @@ void GsxEngine::call(std::uint16_t parameterBlock, cpm::IZ80Memory& memory)
 
     memory.writeWord(static_cast<std::uint16_t>(c.contrl + 4), static_cast<std::uint16_t>(c.nptsout));
     memory.writeWord(static_cast<std::uint16_t>(c.contrl + 8), static_cast<std::uint16_t>(c.nintout));
+}
+
+void GsxEngine::escape(Call& c, cpm::IBdosServices& services)
+{
+    // Text screen escapes, as VT100 sequences on the console. On a machine
+    // with one screen they shared it with the graphics; here the graphics
+    // have their own panel, so entering and leaving graphics mode (2 and 3)
+    // change nothing.
+    auto moveTo = [&](int row, int column) {
+        cursorRow_ = std::clamp(row, 1, kTextRows);
+        cursorColumn_ = std::clamp(column, 1, kTextColumns);
+        services.consoleWrite("\x1b[" + std::to_string(cursorRow_) + ";" + std::to_string(cursorColumn_) + "H");
+    };
+    switch (c.special) {
+    case 1:   // text screen size
+        c.setIntOut(0, kTextRows);
+        c.setIntOut(1, kTextColumns);
+        break;
+    case 4: moveTo(cursorRow_ - 1, cursorColumn_); break;   // cursor up
+    case 5: moveTo(cursorRow_ + 1, cursorColumn_); break;   // down
+    case 6: moveTo(cursorRow_, cursorColumn_ + 1); break;   // right
+    case 7: moveTo(cursorRow_, cursorColumn_ - 1); break;   // left
+    case 8: moveTo(1, 1); break;                            // home
+    case 9: services.consoleWrite("\x1b[J"); break;         // clear to the end of the screen
+    case 10: services.consoleWrite("\x1b[K"); break;        // clear to the end of the line
+    case 11: moveTo(c.intIn(0), c.intIn(1)); break;   // row, column
+    case 12: {                                              // text at the cursor
+        std::string text;
+        for (int i = 0; i < c.nintin; ++i) {
+            const char ch = static_cast<char>(c.intIn(i) & 0xFF);
+            text.push_back(ch >= 0x20 && ch != 0x7F ? ch : ' ');
+        }
+        services.consoleWrite(text);
+        cursorColumn_ = std::min(cursorColumn_ + c.nintin, kTextColumns);
+        break;
+    }
+    case 13: services.consoleWrite("\x1b[7m"); break;       // reverse video on
+    case 14: services.consoleWrite("\x1b[27m"); break;      // off
+    case 15:                                                // where the cursor is
+        c.setIntOut(0, cursorRow_);
+        c.setIntOut(1, cursorColumn_);
+        break;
+    case 16:                                                // no tablet or mouse
+        c.setIntOut(0, 0);
+        break;
+    default:
+        // 2, 3: graphics and text mode; 17 hard copy; 18, 19 graphics
+        // cursor: nothing to do or not supported, so nothing returned.
+        break;
+    }
 }
 
 void GsxEngine::openWorkstation(Call& c)
@@ -508,12 +560,12 @@ void GsxEngine::drawGdp(Call& c)
         }
         break;
     case kArc:
-        drawPolyline(arcPoints(first, radiusFrom(3), c.intIn(0, 0), c.intIn(1, 3600)),
+        drawPolyline(arcPoints(first, radiusFrom(3), c.intIn(0), c.intIn(1)),
                      LineStyle{colour(lineColour_), lineType_, lineWidth_});
         break;
     case kPie: {
         std::vector<Point> pie{first};
-        const std::vector<Point> arc = arcPoints(first, radiusFrom(3), c.intIn(0, 0), c.intIn(1, 3600));
+        const std::vector<Point> arc = arcPoints(first, radiusFrom(3), c.intIn(0), c.intIn(1));
         pie.insert(pie.end(), arc.begin(), arc.end());
         drawFilled(pie);
         break;
@@ -597,9 +649,9 @@ std::array<std::uint16_t, 16> fillPattern(Interior interior, int index)
 
 // ── The BDOS extension ──
 
-std::uint16_t GsxExtension::bdosCall(std::uint8_t /*function*/, std::uint16_t de, cpm::IZ80Memory& memory)
+std::uint16_t GsxExtension::bdosCall(std::uint8_t /*function*/, std::uint16_t de, cpm::IBdosServices& services)
 {
-    engine_.call(de, memory);
+    engine_.call(de, services);
     return 0;
 }
 

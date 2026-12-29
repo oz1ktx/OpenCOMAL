@@ -169,10 +169,11 @@ with 16 colours:
   (hollow, solid, 6 grey patterns, 6 hatches)
 - bars, arcs, pie slices and circles
 - the palette (function 14) and the four write modes: replace, transparent, XOR and erase
+- the text screen escapes (function 5: cursor movement and position, clearing, reverse video, text), which programs use
+  for their menus. They appear in the console terminal, a 24×80 text screen
 
-Not yet: the text screen escapes (cursor control on the graphics screen), the input functions (locator, valuator,
-choice, string), cell arrays, and devices other than the screen (plotters, printers). A program asking for those gets
-no answer, which GSX programs take as "not supported".
+Not yet: the input functions (locator, valuator, choice, string), cell arrays, and devices other than the screen
+(plotters, printers). A program asking for those gets no answer, which GSX programs take as "not supported".
 
 GSX programs are usually shipped with a loader in front, added by Digital Research's GENGRAF, which loads `GSX.SYS` and
 a device driver named in `ASSIGN.SYS`. You do not need those files: the loader is skipped and the program starts
@@ -180,11 +181,15 @@ directly.
 
 To try it, run `tests/cpm/gsx/GSXTEST.COM` (John Elliott's GSX test program) and pick a test from its menu; its
 `GSXTEST.TXT` says what each screen should look like. `cpm-run` has no graphics; `build/libcomal-gsx/gsx-render` runs a
-GSX program without the IDE and saves its screen as a PNG:
+GSX program without the IDE and saves its screen as a PNG (`-t` traces BDOS and GSX calls):
 
 ```bash
 build/libcomal-gsx/gsx-render tests/cpm/gsx/GSXTEST.COM L1 lines.png    # keys L, 1: the first line test
 ```
+
+Digital Research's DR Graph (1983) works too: copy its disk's files to a folder, run `GRAPH.COM` from there, and
+choose `2` and `SAMPLE1` to recall a sample chart, then `9` to display it. Its menus are in the console and the chart
+in the Graphics panel.
 
 ## What works and what does not
 

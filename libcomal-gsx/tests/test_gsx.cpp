@@ -26,11 +26,13 @@ int gFailed = 0;
 
 const QString kGsxTest = QStringLiteral(OPENCOMAL_SOURCE_DIR "/tests/cpm/gsx/GSXTEST.COM");
 
-class Memory final : public cpm::IZ80Memory {
+class Memory final : public cpm::IBdosServices {
 public:
     std::uint8_t read(std::uint16_t address) const override { return bytes[address]; }
     void write(std::uint16_t address, std::uint8_t value) override { bytes[address] = value; }
+    void consoleWrite(const std::string& text) override { console += text; }
     std::array<std::uint8_t, 65536> bytes{};
+    std::string console;
 };
 
 /// A parameter block and its arrays at fixed addresses, as a program sets them up.
@@ -132,6 +134,29 @@ void test_fills_and_primitives()
     PASS();
 }
 
+void test_text_screen_escapes()
+{
+    TEST(text_screen_escapes);
+    Memory memory;
+    RecordingGsxDevice device;
+    GsxEngine engine(device);
+    Arrays a(memory);
+    a.call(engine, 1, {1}, {});
+    a.call(engine, 5, {}, {}, 1);                       // text screen size
+    ASSERT_TRUE(a.nintout() == 2 && a.intout(0) == 24 && a.intout(1) == 80, "text screen should be 24x80");
+    a.call(engine, 5, {}, {}, 8);                       // home
+    a.call(engine, 5, {}, {}, 9);                       // clear to the end of the screen
+    a.call(engine, 5, {5, 23}, {}, 11);                 // row 5, column 23
+    a.call(engine, 5, {}, {}, 13);                      // reverse video
+    a.call(engine, 5, {'M', 'E', 'N', 'U'}, {}, 12);
+    a.call(engine, 5, {}, {}, 14);
+    ASSERT_TRUE(memory.console == "\x1b[1;1H\x1b[J\x1b[5;23H\x1b[7mMENU\x1b[27m",
+                "unexpected console text: " + memory.console);
+    a.call(engine, 5, {}, {}, 15);                      // where is the cursor?
+    ASSERT_TRUE(a.intout(0) == 5 && a.intout(1) == 27, "cursor position not tracked");
+    PASS();
+}
+
 QByteArray readGsxTest()
 {
     QFile file(kGsxTest);
@@ -219,6 +244,7 @@ int main(int argc, char** argv)
     test_open_workstation_reports_device();
     test_coordinates_and_attributes();
     test_fills_and_primitives();
+    test_text_screen_escapes();
     test_gengraf_loader_is_skipped();
     test_gsxtest_draws_background();
     test_gsxtest_line_and_text_tests_draw();
