@@ -12,11 +12,11 @@ updates:
       prefix: "ci: "
       include: "scope"
 
-  # Check for security updates in git submodules (if any)
+  # Updates of the third_party submodules (Z80, Zeta, sjasmplus), monthly:
+  # they change often, and each one needs a build and test run.
   - package-ecosystem: gitsubmodule
     directory: "/"
     schedule:
-      interval: weekly
-      day: monday
+      interval: monthly
       time: "03:00"
     open-pull-requests-limit: 5
