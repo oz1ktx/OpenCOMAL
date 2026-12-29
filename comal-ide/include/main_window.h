@@ -46,6 +46,7 @@ private:
     void updateLanguageViews(const QString &filePath);   // the editor's current file changed
     void showLanguageViews(LanguageId language);       // debug tabs and docks for one language
 
+    void startProgram(const QString &title, bool singleStep);   // a new run of the editor's program
     void startSingleStepRun(const QString &title);
     void beginProgramConsole();   // after worker_ is set up: lines or keys, as its backend reads them
     void endProgramConsole();

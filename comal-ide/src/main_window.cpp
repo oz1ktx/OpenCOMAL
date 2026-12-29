@@ -643,37 +643,38 @@ void MainWindow::onRun()
             onContinue();
         return;
     }
+    startProgram(tr("RUN"), false);
+}
 
+void MainWindow::startProgram(const QString &title, bool singleStep)
+{
     auto *editor = codeEditor_->currentEditor();
     if (!editor) return;
 
-    QString source = editor->text();
     lastActionWasDirectCommand_ = false;
-    directCommand_->appendOutput("\n--- RUN ---\n");
+    directCommand_->appendOutput("\n--- " + title + " ---\n");
     codeEditor_->clearErrorHighlight();
     codeEditor_->clearExecutionHighlight();
     debug_->clearTables();
-    // Clear scene for full program runs
     persistentScene_->clear();
     graphics_->clearCanvas();
-    // Create a fresh worker each run. Do NOT reuse persistentInterp_ here:
-    // it retains the previously loaded program and loadSource() will not
-    // overwrite progroot, causing the wrong program to run.
-    // persistentInterp_ is used only for direct commands.
+    // A fresh worker and interpreter each run. persistentInterp_ is only for
+    // direct commands: it keeps the program it loaded last, and loadSource()
+    // would not replace it.
     delete worker_;
     worker_ = new RunWorker(this);
+    const LanguageId language = codeEditor_->currentLanguage();
     worker_->setGraphicsScene(persistentScene_.get());
-    worker_->setLanguage(codeEditor_->currentLanguage());
+    worker_->setLanguage(language);
     worker_->setProgramPath(codeEditor_->currentFilePath());
-    applyLanguageSettings(codeEditor_->currentLanguage());
-    worker_->setSource(source);
-    {
-        auto bps = codeEditor_->breakpointsForCurrentFile();
-        worker_->setBreakpoints(std::vector<int>(bps.begin(), bps.end()));
-    }
+    applyLanguageSettings(language);
+    worker_->setSource(editor->text());
+    const auto bps = codeEditor_->breakpointsForCurrentFile();
+    worker_->setBreakpoints(std::vector<int>(bps.begin(), bps.end()));
+    worker_->setSingleStep(singleStep);
     connectRunWorker();
 
-    stateLabel_->setText(tr("Running"));
+    stateLabel_->setText(singleStep ? tr("Stepping") : tr("Running"));
     updateRunActionVisual(true);
     beginProgramConsole();
     worker_->start();
@@ -863,6 +864,7 @@ void MainWindow::updateCursorPos(int line, int col)
 
 void MainWindow::startSingleStepRun(const QString &title)
 {
+    // A running program takes one step; otherwise start it paused at its first line.
     if (worker_ && worker_->isRunning()) {
         lastActionWasDirectCommand_ = false;
         worker_->setSingleStep(true);
@@ -871,38 +873,7 @@ void MainWindow::startSingleStepRun(const QString &title)
         updateRunActionVisual(true);
         return;
     }
-
-    auto *editor = codeEditor_->currentEditor();
-    if (!editor) return;
-
-    QString source = editor->text();
-    lastActionWasDirectCommand_ = false;
-    directCommand_->appendOutput("\n--- " + title + " ---\n");
-    codeEditor_->clearErrorHighlight();
-    codeEditor_->clearExecutionHighlight();
-    debug_->clearTables();
-    // Clear scene for full program runs
-    persistentScene_->clear();
-    graphics_->clearCanvas();
-    // Create a fresh worker each run (no persistentInterp_ — see onRun() comment).
-    delete worker_;
-    worker_ = new RunWorker(this);
-    worker_->setGraphicsScene(persistentScene_.get());
-    worker_->setLanguage(codeEditor_->currentLanguage());
-    worker_->setProgramPath(codeEditor_->currentFilePath());
-    applyLanguageSettings(codeEditor_->currentLanguage());
-    worker_->setSource(source);
-    {
-        auto bps = codeEditor_->breakpointsForCurrentFile();
-        worker_->setBreakpoints(std::vector<int>(bps.begin(), bps.end()));
-    }
-    worker_->setSingleStep(true);  // Enable single-step mode
-    connectRunWorker();
-
-    stateLabel_->setText(tr("Stepping"));
-    updateRunActionVisual(true);
-    beginProgramConsole();
-    worker_->start();
+    startProgram(title, true);
 }
 
 void MainWindow::onStepInto()

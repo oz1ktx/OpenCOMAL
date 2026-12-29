@@ -83,7 +83,10 @@ Each step is committed on its own with all tests passing.
    CP/M. Find and Find Next (F3), Quick Reference (F1, the Help panel for the current language) and About
    work; the disabled Recent Files, Editor Preferences and Key Bindings entries are gone. The CP/M Command
    Prompt stays in the Program menu for every language: it does not depend on the file being edited.
-5. **Merge `onRun` and `startSingleStepRun`.**
+5. **Merge `onRun` and `startSingleStepRun`.** ✅ Both start a run with `MainWindow::startProgram(title,
+   singleStep)`; they differ only in what they do when a program already runs (continue a paused one, or take
+   one step). Assemble, the CP/M prompt and direct commands keep their own short setups, because each starts a
+   different kind of run.
 
 Cleanups folded in along the way (all done): delete the unused `IDebugAdapter`; keep one file-extension
 check; make Assemble assemble without running (it writes `NAME.COM` next to the source); make the no-op
