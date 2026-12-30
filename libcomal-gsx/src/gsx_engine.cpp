@@ -5,6 +5,7 @@
 #include <chrono>
 #include <numbers>
 #include <thread>
+#include <utility>
 
 namespace comal::gsx {
 
@@ -490,7 +491,14 @@ void GsxEngine::readLocator(Call& c, cpm::IBdosServices& services)
     };
 
     if (locatorSample_) {
-        // Where it is now, and a key or click if there was one.
+        // As in GEM: a position only if it moved, a key or click only if there was one.
+        // Programs handle a move and ignore a key returned with it (DR Draw), so a
+        // key that comes with a move is held back for the next sample.
+        if (pendingKey_) {
+            c.setIntOut(0, *std::exchange(pendingKey_, std::nullopt));
+            return;
+        }
+        const Point start = locator_;
         std::optional<int> terminator;
         if (pointer_) {
             if (const std::optional<Point> p = pointer_->pointerPosition()) {
@@ -508,7 +516,12 @@ void GsxEngine::readLocator(Call& c, cpm::IBdosServices& services)
             }
             terminator = locatorKey(*key, services);
         }
-        answer(terminator);
+        if (locator_ != start) {
+            pendingKey_ = terminator;
+            answer(std::nullopt);
+        } else if (terminator) {
+            c.setIntOut(0, *terminator);
+        }
         return;
     }
 

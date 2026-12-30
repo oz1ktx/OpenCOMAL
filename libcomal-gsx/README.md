@@ -42,7 +42,8 @@ graphics: it only offers `IBdosExtension`, a hook for BDOS functions it does not
 - **Locator** (function 28, mode set by 33): `IGsxPointer` is the mouse (in the IDE, over the Graphics panel); its
   buttons end a request with keys 32 (left) and 33 (right), as in GEM. Without a pointer, or as well, the arrow keys
   (VT100 or ^E ^X ^S ^D) move the locator 8 pixels and any other key ends the request and is returned. Sample mode
-  returns at once. A request shows a crosshair at the locator (`IGsxDevice::setCursor`), as escapes 18 and 19 do;
+  returns at once and, as in GEM, gives a point only if the locator moved and a key only if one was pressed; a key
+  that comes with a move waits for the next sample, because DR Draw ignores a key returned with a point. A request shows a crosshair at the locator (`IGsxDevice::setCursor`), as escapes 18 and 19 do;
   escape 16 says whether there is a pointer. Key input and stop requests come through `IBdosServices`.
 - **Unsupported calls** (valuator, choice, string, cell array inquiries, hard copy) return no values, which programs
   take as "not supported". Cell arrays draw their outline.

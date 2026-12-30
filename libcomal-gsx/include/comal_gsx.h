@@ -192,6 +192,7 @@ private:
     int cursorColumn_{1};
     bool locatorSample_{false};   // function 33: the locator is in sample mode
     Point locator_;               // where the locator is, in device pixels
+    std::optional<int> pendingKey_;   // sample mode: a key or click held back while a move is reported
 };
 
 /// If the program at 0100h starts with the loader GENGRAF puts in front of

@@ -207,11 +207,17 @@ void test_locator_input()
     a.call(engine, 28, {1}, {{0, 0}});
     ASSERT_TRUE(a.nptsout() == 0 && a.nintout() == 0, "a request without input returns nothing");
 
-    // Sample mode returns at once, with a key only if one was typed.
+    // Sample mode returns at once, as in GEM: a point only if it moved, a key only if typed.
     a.call(engine, 33, {1, 2}, {});
     ASSERT_TRUE(a.intout(0) == 2, "sample mode not set");
     a.call(engine, 28, {1}, {{0, 0}});
-    ASSERT_TRUE(a.nptsout() == 1 && a.nintout() == 0, "a sample without a key returns only the point");
+    ASSERT_TRUE(a.nptsout() == 0 && a.nintout() == 0, "a sample without input returns nothing");
+    memory.keys = "!";
+    a.call(engine, 28, {1}, {{0, 0}});
+    ASSERT_TRUE(a.nptsout() == 0 && a.nintout() == 1 && a.intout(0) == '!', "a sample with a key returns only the key");
+    memory.keys = "\x1b[C";
+    a.call(engine, 28, {1}, {{0, 0}});
+    ASSERT_TRUE(a.nptsout() == 1 && a.nintout() == 0, "a sample after an arrow key returns only the point");
 
     // With a pointer, a click ends a request where it was clicked.
     Pointer pointer;
@@ -221,6 +227,13 @@ void test_locator_input()
     a.call(mouseEngine, 28, {1}, {{0, 0}});
     ASSERT_TRUE(a.intout(0) == 32 && a.ptsoutX(0) == 32767 && a.ptsoutY(0) == 32767,
                 "a left click should end the request at the top right");
+    // Sample mode: a click away from the start is reported as a move, then as the key.
+    a.call(mouseEngine, 33, {1, 2}, {});
+    pointer.press = IGsxPointer::Press{2, Point{100, 50}};
+    a.call(mouseEngine, 28, {1}, {{0, 0}});
+    ASSERT_TRUE(a.nptsout() == 1 && a.nintout() == 0, "the move comes first");
+    a.call(mouseEngine, 28, {1}, {{0, 0}});
+    ASSERT_TRUE(a.nptsout() == 0 && a.nintout() == 1 && a.intout(0) == 33, "then the right click");
     a.call(mouseEngine, 5, {}, {}, 16);
     ASSERT_TRUE(a.intout(0) == 1, "escape 16 should report the mouse");
     PASS();
