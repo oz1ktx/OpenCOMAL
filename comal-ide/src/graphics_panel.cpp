@@ -40,6 +40,9 @@ GraphicsPanel::GraphicsPanel(QWidget *parent)
     // The mouse over a picture from showFrame() is reported (GSX locator).
     view_->viewport()->setMouseTracking(true);
     view_->viewport()->installEventFilter(this);
+    // Clicking the picture must not take the keyboard from the console terminal,
+    // where a running program reads its keys.
+    view_->setFocusPolicy(Qt::NoFocus);
 
     // Context menu on the graphics view
     view_->setContextMenuPolicy(Qt::CustomContextMenu);

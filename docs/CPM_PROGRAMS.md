@@ -172,7 +172,8 @@ with 16 colours:
 - the text screen escapes (function 5: cursor movement and position, clearing, reverse video, text), which programs use
   for their menus. They appear in the console terminal, a 24×80 text screen
 - the locator (pointer input): move the mouse over the Graphics panel and click (left or right button), or use the
-  arrow keys in the console terminal and press any other key to select. A crosshair shows where the locator is
+  arrow keys in the console terminal and press any other key to select. A crosshair shows where the locator is.
+  Clicking the picture does not take the keyboard from the console terminal, so you can click and then type
 
 Not yet: the other input functions (valuator, choice, string), cell arrays, and devices other than the screen
 (plotters, printers). A program asking for those gets no answer, which GSX programs take as "not supported".
