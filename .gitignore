@@ -45,3 +45,4 @@ Thumbs.db
 
 # DR Graph disk (licence unclear): kept locally for GSX testing, never committed
 third_party/DR-Graph*/
+third_party/DR-Draw*/

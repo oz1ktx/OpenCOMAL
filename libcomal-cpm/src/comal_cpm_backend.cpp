@@ -149,10 +149,13 @@ struct Z80Machine {
     bool inLoadCall{false};                // that BDOS 59 is on its way down the RSX chain
     MemoryBanks banks;
     std::vector<IBdosExtension*> bdosExtensions;   // BDOS functions from outside (GSX)
+    IExecutionControl* executionControl{nullptr};  // for extensions that wait: Stop
     bool programStartNotified{false};      // the extensions have seen the program at 0100h
 };
 
 void bdosProgramOut(Z80Machine& machine, std::uint8_t ch);
+std::optional<std::uint8_t> readConsoleKey(Z80Machine& machine);
+bool consoleKeyAvailable(Z80Machine& machine);
 
 /// Z80 memory and the console, for BDOS extensions.
 class MachineMemory final : public IBdosServices {
@@ -165,6 +168,13 @@ public:
         for (const char ch : text) {
             bdosProgramOut(machine_, static_cast<std::uint8_t>(ch));
         }
+    }
+    bool consoleKeyAvailable() override { return comal::cpm::consoleKeyAvailable(machine_); }
+    std::optional<std::uint8_t> consoleReadKey() override { return readConsoleKey(machine_); }
+    bool stopRequested() override
+    {
+        return machine_.exitReason != Z80ExitReason::Running
+            || (machine_.executionControl && machine_.executionControl->stopRequested());
     }
 
 private:
@@ -2741,6 +2751,7 @@ RunResult runZ80ComProgram(const RunRequest& request,
     machine.bdosTrace = request.bdosTrace;
     machine.biosTrace = request.biosTrace;
     machine.bdosExtensions = request.bdosExtensions;
+    machine.executionControl = request.executionControl;
     if (!request.hostDirectory.trimmed().isEmpty()) {
         machine.hostBaseDir = std::filesystem::path(request.hostDirectory.toStdString());
     } else {

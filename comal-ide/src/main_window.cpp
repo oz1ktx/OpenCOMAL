@@ -547,6 +547,12 @@ void MainWindow::createPanels()
             worker_->provideKeys(keys);
     });
 
+    // The mouse over a CP/M program's picture: the GSX locator
+    connect(graphics_, &GraphicsPanel::pointerChanged, this, [this](bool over, const QPoint &position, int button) {
+        if (worker_ && worker_->isRunning())
+            worker_->providePointer(over, position, button);
+    });
+
     // GraphicsPanel clear request → clear the persistent scene too
     connect(graphics_, &GraphicsPanel::clearRequested, this, [this]() {
         persistentScene_->clear();

@@ -171,8 +171,10 @@ with 16 colours:
 - the palette (function 14) and the four write modes: replace, transparent, XOR and erase
 - the text screen escapes (function 5: cursor movement and position, clearing, reverse video, text), which programs use
   for their menus. They appear in the console terminal, a 24×80 text screen
+- the locator (pointer input): move the mouse over the Graphics panel and click (left or right button), or use the
+  arrow keys in the console terminal and press any other key to select. A crosshair shows where the locator is
 
-Not yet: the input functions (locator, valuator, choice, string), cell arrays, and devices other than the screen
+Not yet: the other input functions (valuator, choice, string), cell arrays, and devices other than the screen
 (plotters, printers). A program asking for those gets no answer, which GSX programs take as "not supported".
 
 GSX programs are usually shipped with a loader in front, added by Digital Research's GENGRAF, which loads `GSX.SYS` and
@@ -191,6 +193,10 @@ Digital Research's DR Graph (1983) works too: copy its disk's files to a folder,
 archives of it name the file `GRAPH.CPM`: rename it to `GRAPH.COM`), and
 choose `2` and `SAMPLE1` to recall a sample chart, then `9` to display it. Its menus are in the console and the chart
 in the Graphics panel.
+
+Digital Research's DR Draw needs CP/M 3 (tick "Report CP/M 3.1 instead of 2.2" in Settings → Preferences → CP/M) and the locator: run
+`DRAW.COM` from a folder with its disk's files (rename `DRAW.CPM` to `DRAW.COM` if that is its name), point at a menu
+item and click. `Recall` and `SAMPLE1` show a sample picture.
 
 ## What works and what does not
 

@@ -38,9 +38,13 @@ public slots:
 signals:
     /// Emitted when user requests clearing (button or context menu).
     void clearRequested();
+    /// The mouse over the picture from showFrame(), in its pixels: moved
+    /// (@p button 0) or pressed (1 left, 2 right). @p over is false when it left.
+    void pointerChanged(bool over, const QPoint &position, int button);
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     void endFrame();

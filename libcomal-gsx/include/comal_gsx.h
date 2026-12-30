@@ -15,6 +15,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -104,12 +105,33 @@ public:
     virtual TextSize textSize(int cellHeight) const = 0;
     /// GSX function 4, and the end of a call that drew: output may be shown now.
     virtual void update() {}
+    /// The graphics cursor (locator input, escapes 18 and 19), shown over the
+    /// picture without changing it; nullopt hides it.
+    virtual void setCursor(std::optional<Point> /*position*/) {}
+};
+
+/// A pointing device over the GSX screen, such as the mouse over the IDE's
+/// Graphics panel. Called on the thread that runs the Z80; implementations
+/// must be thread-safe.
+class IGsxPointer {
+public:
+    virtual ~IGsxPointer() = default;
+    /// Where the pointer is, in device pixels; nullopt when it is not over the screen.
+    virtual std::optional<Point> pointerPosition() = 0;
+    /// A button pressed since the last call (1 left, 2 right), and where.
+    struct Press {
+        int button{1};
+        Point position;
+    };
+    virtual std::optional<Press> takePointerPress() = 0;
 };
 
 /// The GSX state of one program: open workstation, attributes and palette.
 class GsxEngine {
 public:
-    explicit GsxEngine(IGsxDevice& device);
+    /// @p pointer, if given, moves the locator and ends it with a click;
+    /// without one, the locator is moved with cursor keys only.
+    explicit GsxEngine(IGsxDevice& device, IGsxPointer* pointer = nullptr);
 
     /// One BDOS 115 call: @p parameterBlock is DE, the address of the five
     /// array addresses CONTRL, INTIN, PTSIN, INTOUT, PTSOUT. The text screen
@@ -121,12 +143,17 @@ public:
     static constexpr int kTextColumns = 80;
 
     bool isOpen() const { return open_; }
+    void setPointer(IGsxPointer* pointer) { pointer_ = pointer; }
     static constexpr int kColours = 16;
 
 private:
     struct Call;
     void openWorkstation(Call& c);
     void escape(Call& c, cpm::IBdosServices& services);
+    void readLocator(Call& c, cpm::IBdosServices& services);
+    /// One key while the locator is read: moves it (cursor keys) and returns
+    /// nullopt, or returns the key that ends the input.
+    std::optional<int> locatorKey(std::uint8_t key, cpm::IBdosServices& services);
     void writeWorkstationInfo(Call& c);
     void drawPolyline(const std::vector<Point>& points, const LineStyle& style);
     void drawFilled(const std::vector<Point>& points);
@@ -144,6 +171,7 @@ private:
     void resetAttributes();
 
     IGsxDevice& device_;
+    IGsxPointer* pointer_;
     bool open_{false};
     std::array<Rgb, kColours> palette_{};
     std::array<std::array<int, 3>, kColours> requested_{};   // RGB 0..1000 as the program set it
@@ -162,6 +190,8 @@ private:
     WriteMode writeMode_{WriteMode::Replace};
     int cursorRow_{1};      // text screen, 1-based, as far as the escapes moved it
     int cursorColumn_{1};
+    bool locatorSample_{false};   // function 33: the locator is in sample mode
+    Point locator_;               // where the locator is, in device pixels
 };
 
 /// If the program at 0100h starts with the loader GENGRAF puts in front of
@@ -174,7 +204,7 @@ bool skipGengrafLoader(cpm::IZ80Memory& memory);
 /// @p device, and GENGRAF's loader is skipped because GSX is already there.
 class GsxExtension final : public cpm::IBdosExtension {
 public:
-    explicit GsxExtension(IGsxDevice& device) : engine_(device) {}
+    explicit GsxExtension(IGsxDevice& device, IGsxPointer* pointer = nullptr) : engine_(device, pointer) {}
     static constexpr std::uint8_t kBdosFunction = 115;
 
     bool handlesBdosFunction(std::uint8_t function) const override { return function == kBdosFunction; }
@@ -182,6 +212,8 @@ public:
     void programStarting(cpm::IZ80Memory& memory) override;
 
     const GsxEngine& engine() const { return engine_; }
+    /// The pointer for the locator; nullptr: cursor keys only.
+    void setPointer(IGsxPointer* pointer) { engine_.setPointer(pointer); }
 
 private:
     GsxEngine engine_;

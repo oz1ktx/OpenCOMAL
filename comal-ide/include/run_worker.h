@@ -65,6 +65,8 @@ public:
 
     /// Keys typed in the console terminal, for a program that reads keys (thread-safe).
     void provideKeys(const QByteArray &keys);
+    /// The mouse over the Graphics panel's picture (see ILanguageBackend::providePointer).
+    void providePointer(bool over, const QPoint &position, int button);
     /// The line asked for with lineRequested() (thread-safe).
     void provideLine(const QString &line);
 

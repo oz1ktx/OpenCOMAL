@@ -78,7 +78,35 @@ RasterGsxDevice::RasterGsxDevice(int width, int height)
 QImage RasterGsxDevice::frame() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    return image_.copy();
+    QImage frame = image_.copy();
+    if (cursor_) {
+        // A crosshair of inverted pixels, so it shows on any colour.
+        constexpr int kArm = 10;
+        auto invert = [&](int x, int y) {
+            if (x >= 0 && y >= 0 && x < width_ && y < height_) {
+                frame.setPixel(x, y, frame.pixel(x, y) ^ 0x00FFFFFFu);
+            }
+        };
+        for (int d = -kArm; d <= kArm; ++d) {
+            invert(cursor_->x + d, cursor_->y);
+            if (d != 0) {
+                invert(cursor_->x, cursor_->y + d);
+            }
+        }
+    }
+    return frame;
+}
+
+void RasterGsxDevice::setCursor(std::optional<Point> position)
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (cursor_ == position) {
+            return;
+        }
+        cursor_ = position;
+    }
+    changed_ = true;
 }
 
 void RasterGsxDevice::clear(Rgb background)

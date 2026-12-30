@@ -21,15 +21,15 @@ graphics: it only offers `IBdosExtension`, a hook for BDOS functions it does not
 
 - **Workstation info** (Open Workstation's 45 INTOUT values) follows GEM's `v_opnwk` layout, as John Elliott's
   GSXTEST reads it. The device reports continuous text sizes, line widths and marker sizes, 6 line types, 5 marker
-  types, 6 patterns, 6 hatches, 16 colours, 5 GDPs (bar, arc, pie, circle, text), colour, text rotation and fill, and no
-  input devices or cell arrays.
+  types, 6 patterns, 6 hatches, 16 colours, 5 GDPs (bar, arc, pie, circle, text), colour, text rotation and fill, one
+  locator, and no other input devices or cell arrays.
 - **Colour 0 to 7** start as black, red, green, blue, cyan, yellow, magenta, white, as GSX drivers did. The screen is
   true colour: changing a palette entry (function 14) affects what is drawn next, not what is on the screen.
 - **Only device numbers 1–9** (screens) open. Others return nothing, so the program sees the open fail.
 - **Hollow fills** draw the interior in colour 0 (in replace mode) and an outline in the fill colour; other fills
   have no outline, so XOR fills stay correct. Polygons are filled odd-even.
-- **Text** uses the system's fixed-width font. Function 12 asks for a character height (baseline to the top of a
-  capital); the engine picks the largest cell whose capitals are not taller, at least 10 pixels.
+- **Text** uses the system's fixed-width font. Function 12's height is used as the character cell height (8 to 128
+  pixels), as the programs tried with expect: DR Draw sizes its menu boxes from it.
 - **Counts**: functions with a fixed number of inputs (the attribute setters, function 14, escapes) read them
   whatever CONTRL[3] says, because some programs leave it at 0 (DR Graph sets its palette that way). Only Open
   Workstation, text and polygons use the counts.
@@ -37,7 +37,12 @@ graphics: it only offers `IBdosExtension`, a hook for BDOS functions it does not
   for a 24×80 screen: cursor up/down/left/right, home, position (11) and where it is (15, tracked by the engine),
   clear to end of screen and line, text (12), reverse video. Entering and leaving graphics mode change nothing: the
   graphics have their own panel.
-- **Unsupported calls** (input, cell array inquiries, hard copy, graphics cursor) return no values, which programs
+- **Locator** (function 28, mode set by 33): `IGsxPointer` is the mouse (in the IDE, over the Graphics panel); its
+  buttons end a request with keys 32 (left) and 33 (right), as in GEM. Without a pointer, or as well, the arrow keys
+  (VT100 or ^E ^X ^S ^D) move the locator 8 pixels and any other key ends the request and is returned. Sample mode
+  returns at once. A request shows a crosshair at the locator (`IGsxDevice::setCursor`), as escapes 18 and 19 do;
+  escape 16 says whether there is a pointer. Key input and stop requests come through `IBdosServices`.
+- **Unsupported calls** (valuator, choice, string, cell array inquiries, hard copy) return no values, which programs
   take as "not supported". Cell arrays draw their outline.
 
 ## Tried with
@@ -45,10 +50,12 @@ graphics: it only offers `IBdosExtension`, a hook for BDOS functions it does not
 - John Elliott's GSXTEST (`tests/cpm/gsx`, the CTests).
 - Digital Research's DR Graph 1.0 (1983, not in the repository: its licence is unclear). Menus through the escapes,
   charts in lines, filled bars with patterns, and its own stroked lettering; it sets its palette with function 14.
+- Digital Research's DR Draw 1.0 (not in the repository either). Needs CP/M 3 and the locator; menus are drawn in
+  the graphics, and pictures recall and edit.
 
 ## Not yet
 
-Input (locator, valuator, choice, string; function 33), cell arrays, and other devices (plotter 11, printer 21,
+Input other than the locator (valuator, choice, string), cell arrays, and other devices (plotter 11, printer 21,
 metafile 31).
 
 ## Tests

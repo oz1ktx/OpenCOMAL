@@ -5,6 +5,7 @@
 #include <memory>
 #include <QByteArray>
 #include <QImage>
+#include <QPoint>
 #include <QString>
 #include <QVariantList>
 #include <string>
@@ -111,6 +112,9 @@ public:
     virtual bool isSuspended() const { return false; }
     /// Keys typed in the console (ConsoleMode::Keys).
     virtual void provideKeys(const QByteArray & /*keys*/) {}
+    /// The mouse over the Graphics panel's picture, in its pixels: moved
+    /// (@p button 0) or pressed (1 left, 2 right). @p over is false when it left.
+    virtual void providePointer(bool /*over*/, const QPoint & /*position*/, int /*button*/) {}
     /// The line asked for with backendLineWanted() (ConsoleMode::Lines).
     virtual void provideLine(const QString & /*line*/) {}
     /// A picture the program drew (CP/M GSX), when it changed since the last

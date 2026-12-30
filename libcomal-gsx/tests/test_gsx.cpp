@@ -8,6 +8,8 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <array>
+#include <cmath>
+#include <utility>
 #include <iostream>
 #include <string>
 
@@ -31,8 +33,27 @@ public:
     std::uint8_t read(std::uint16_t address) const override { return bytes[address]; }
     void write(std::uint16_t address, std::uint8_t value) override { bytes[address] = value; }
     void consoleWrite(const std::string& text) override { console += text; }
+    bool consoleKeyAvailable() override { return !keys.empty(); }
+    std::optional<std::uint8_t> consoleReadKey() override
+    {
+        if (keys.empty())
+            return std::nullopt;
+        const auto key = static_cast<std::uint8_t>(keys.front());
+        keys.erase(0, 1);
+        return key;
+    }
+    bool stopRequested() override { return false; }
     std::array<std::uint8_t, 65536> bytes{};
     std::string console;
+    std::string keys;   // typed at the console
+};
+
+/// A mouse that has been clicked once.
+class Pointer final : public IGsxPointer {
+public:
+    std::optional<Point> pointerPosition() override { return Point{100, 50}; }
+    std::optional<Press> takePointerPress() override { return std::exchange(press, std::nullopt); }
+    std::optional<Press> press;
 };
 
 /// A parameter block and its arrays at fixed addresses, as a program sets them up.
@@ -65,6 +86,8 @@ struct Arrays {
     }
     int nptsout() const { return m.readWord(kContrl + 4); }
     int nintout() const { return m.readWord(kContrl + 8); }
+    int ptsoutX(int i) const { return static_cast<std::int16_t>(m.readWord(static_cast<std::uint16_t>(kPtsout + 4 * i))); }
+    int ptsoutY(int i) const { return static_cast<std::int16_t>(m.readWord(static_cast<std::uint16_t>(kPtsout + 4 * i + 2))); }
     int intout(int i) const { return static_cast<std::int16_t>(m.readWord(static_cast<std::uint16_t>(kIntout + 2 * i))); }
 };
 
@@ -157,6 +180,48 @@ void test_text_screen_escapes()
     PASS();
 }
 
+void test_locator_input()
+{
+    TEST(locator_input);
+    Memory memory;
+    RecordingGsxDevice device;
+    GsxEngine engine(device);
+    Arrays a(memory);
+    a.call(engine, 1, {1}, {});
+    ASSERT_TRUE(a.intout(40) == 1, "the screen should report one locator");
+
+    // Request mode, keys only: two right arrows and one up from the centre, then X.
+    memory.keys = "\x1b[C\x1b[C\x1b[AX";
+    a.call(engine, 28, {1}, {{16384, 16384}});
+    ASSERT_TRUE(a.nptsout() == 1 && a.nintout() == 1 && a.intout(0) == 'X', "request must return a point and the key");
+    // Start (320, 199) in pixels, moved 16 right and 8 up.
+    ASSERT_TRUE(a.ptsoutX(0) == std::lround(336 * 32767.0 / 639) && a.ptsoutY(0) == std::lround((399 - 191) * 32767.0 / 399),
+                "locator moved to " + std::to_string(a.ptsoutX(0)) + "," + std::to_string(a.ptsoutY(0)));
+    ASSERT_TRUE(memory.keys.empty(), "all keys used");
+
+    // No keys left: the request gives up and returns nothing (the run ends).
+    a.call(engine, 28, {1}, {{0, 0}});
+    ASSERT_TRUE(a.nptsout() == 0 && a.nintout() == 0, "a request without input returns nothing");
+
+    // Sample mode returns at once, with a key only if one was typed.
+    a.call(engine, 33, {1, 2}, {});
+    ASSERT_TRUE(a.intout(0) == 2, "sample mode not set");
+    a.call(engine, 28, {1}, {{0, 0}});
+    ASSERT_TRUE(a.nptsout() == 1 && a.nintout() == 0, "a sample without a key returns only the point");
+
+    // With a pointer, a click ends a request where it was clicked.
+    Pointer pointer;
+    pointer.press = IGsxPointer::Press{1, Point{639, 0}};
+    GsxEngine mouseEngine(device, &pointer);
+    a.call(mouseEngine, 1, {1}, {});
+    a.call(mouseEngine, 28, {1}, {{0, 0}});
+    ASSERT_TRUE(a.intout(0) == 32 && a.ptsoutX(0) == 32767 && a.ptsoutY(0) == 32767,
+                "a left click should end the request at the top right");
+    a.call(mouseEngine, 5, {}, {}, 16);
+    ASSERT_TRUE(a.intout(0) == 1, "escape 16 should report the mouse");
+    PASS();
+}
+
 QByteArray readGsxTest()
 {
     QFile file(kGsxTest);
@@ -245,6 +310,7 @@ int main(int argc, char** argv)
     test_coordinates_and_attributes();
     test_fills_and_primitives();
     test_text_screen_escapes();
+    test_locator_input();
     test_gengraf_loader_is_skipped();
     test_gsxtest_draws_background();
     test_gsxtest_line_and_text_tests_draw();

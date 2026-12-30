@@ -19,7 +19,8 @@
 /// executionControl and z80InputProvider and returns the output in the result.
 class Z80Backend final : public ILanguageBackend,
                          private IBackendExecutionControl,
-                         private IBackendConsoleInput {
+                         private IBackendConsoleInput,
+                         private comal::gsx::IGsxPointer {
 public:
     BackendRunResult run(const BackendRunContext &ctx) override;
     ConsoleMode consoleMode() const override { return ConsoleMode::Keys; }
@@ -39,6 +40,8 @@ public:
     void provideKeys(const QByteArray &keys) override;
     /// The GSX screen (BDOS 115), when the program has drawn since the last call.
     bool takeGraphicsFrame(QImage &frame) override;
+    /// The mouse is the GSX locator's pointer.
+    void providePointer(bool over, const QPoint &position, int button) override;
 
 private:
     // IExecutionControl, called by the Z80 run loop.
@@ -46,6 +49,9 @@ private:
     bool shouldPause(std::uint16_t programCounter, int sourceLine) override;
     void waitUntilResumed(std::uint16_t programCounter, int sourceLine,
                           const Z80DebugSnapshot &snapshot) override;
+    // IGsxPointer, called by the GSX locator on the run's thread.
+    std::optional<comal::gsx::Point> pointerPosition() override;
+    std::optional<Press> takePointerPress() override;
     // IConsoleInput, called by the BDOS.
     bool keyAvailable() override;
     std::optional<std::uint8_t> readKey() override;
@@ -65,4 +71,7 @@ private:
     // GSX graphics: drawn on the run's thread, read by takeGraphicsFrame().
     comal::gsx::RasterGsxDevice gsxScreen_;
     comal::gsx::GsxExtension gsx_{gsxScreen_};
+    std::mutex pointerMutex_;
+    std::optional<comal::gsx::Point> pointer_;   // guarded by pointerMutex_
+    std::deque<Press> presses_;                  // guarded by pointerMutex_
 };

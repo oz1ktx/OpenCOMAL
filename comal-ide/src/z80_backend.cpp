@@ -84,6 +84,8 @@ BackendRunResult Z80Backend::run(const BackendRunContext &ctx)
     request.cpmVersion = ctx.cpm3 ? 0x31 : 0x22;
     request.executionControl = ctx.executionControl;
     request.bdosExtensions = {&gsx_};
+    // In the IDE the mouse moves the locator; headless runs have only keys.
+    gsx_.setPointer(host_ ? static_cast<comal::gsx::IGsxPointer *>(this) : nullptr);
     if (host_) {
         request.consoleInputSource = this;
         request.executionControl = this;
@@ -269,4 +271,29 @@ bool Z80Backend::takeGraphicsFrame(QImage &frame)
         return false;
     frame = gsxScreen_.frame();
     return true;
+}
+
+void Z80Backend::providePointer(bool over, const QPoint &position, int button)
+{
+    std::lock_guard<std::mutex> lock(pointerMutex_);
+    const comal::gsx::Point p{position.x(), position.y()};
+    pointer_ = over ? std::optional<comal::gsx::Point>(p) : std::nullopt;
+    if (over && button > 0 && presses_.size() < 16)
+        presses_.push_back(Press{button, p});
+}
+
+std::optional<comal::gsx::Point> Z80Backend::pointerPosition()
+{
+    std::lock_guard<std::mutex> lock(pointerMutex_);
+    return pointer_;
+}
+
+std::optional<comal::gsx::IGsxPointer::Press> Z80Backend::takePointerPress()
+{
+    std::lock_guard<std::mutex> lock(pointerMutex_);
+    if (presses_.empty())
+        return std::nullopt;
+    const Press press = presses_.front();
+    presses_.pop_front();
+    return press;
 }

@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <numbers>
+#include <thread>
 
 namespace comal::gsx {
 
@@ -37,14 +39,16 @@ enum Function {
     kFillColour = 25,
     kInquireColour = 26,
     kInquireCellArray = 27,
+    kReadLocator = 28,
     kWriteMode = 32,
+    kInputMode = 33,
 };
 
 // General drawing primitives (function 11, CONTRL[5]).
 enum Gdp { kBar = 1, kArc = 2, kPie = 3, kCircle = 4, kGdpText = 5, kGdpCount = 5 };
 
 constexpr int kMarkerTypes = 5;   // dot, plus, asterisk, circle, diagonal cross
-constexpr int kMinCellHeight = 10;
+constexpr int kMinCellHeight = 8;
 constexpr int kMaxCellHeight = 128;
 constexpr int kDefaultCellHeight = 16;
 constexpr int kMaxLineWidth = 16;
@@ -109,8 +113,9 @@ struct GsxEngine::Call {
     }
 };
 
-GsxEngine::GsxEngine(IGsxDevice& device)
+GsxEngine::GsxEngine(IGsxDevice& device, IGsxPointer* pointer)
     : device_(device)
+    , pointer_(pointer)
 {
     resetAttributes();
 }
@@ -251,18 +256,13 @@ void GsxEngine::call(std::uint16_t parameterBlock, cpm::IBdosServices& memory)
         drawGdp(c);
         break;
     case kTextHeight: {
-        // The program asks for a character height (baseline to the top of a
-        // capital): use the largest cell whose characters are not taller.
-        const int wanted = toDeviceY(c.nptsin >= 1 ? c.ptsInY(0) : 0);
-        int cell = kMinCellHeight;
-        for (int h = kMinCellHeight; h <= kMaxCellHeight; ++h) {
-            if (device_.textSize(h).charHeight <= wanted) {
-                cell = h;
-            }
-        }
+        // The height asked for is the character cell's: DR Draw sizes its
+        // menu boxes so that a cell as wide as the font at that height fits.
+        // (Taking it as the height of capitals made the text too wide.)
+        const int cell = std::clamp(toDeviceY(c.nptsin >= 1 ? c.ptsInY(0) : 0), kMinCellHeight, kMaxCellHeight);
         textHeight_ = cell;
         const TextSize size = device_.textSize(cell);
-        c.setPtsOut(0, toNdcX(size.charWidth), toNdcY(size.charHeight));
+        c.setPtsOut(0, toNdcX(size.charWidth), toNdcY(cell));
         c.setPtsOut(1, toNdcX(size.cellWidth), toNdcY(size.cellHeight));
         break;
     }
@@ -343,9 +343,23 @@ void GsxEngine::call(std::uint16_t parameterBlock, cpm::IBdosServices& memory)
         c.setIntOut(0, static_cast<int>(writeMode_));
         break;
     }
+    case kReadLocator:
+        readLocator(c, memory);
+        break;
+    case kInputMode: {
+        // INTIN[0] the device class (1 locator, 2 valuator, 3 choice,
+        // 4 string), INTIN[1] the mode (1 request, 2 sample). Only the
+        // locator exists.
+        const int mode = c.intIn(1) == 2 ? 2 : 1;
+        if (c.intIn(0) == 1) {
+            locatorSample_ = mode == 2;
+        }
+        c.setIntOut(0, mode);
+        break;
+    }
     default:
-        // Inquire cell array, the input functions and anything unknown:
-        // nothing returned, which programs take as not supported.
+        // Inquire cell array, valuator, choice and string input, and anything
+        // unknown: nothing returned, which programs take as not supported.
         break;
     }
 
@@ -393,13 +407,152 @@ void GsxEngine::escape(Call& c, cpm::IBdosServices& services)
         c.setIntOut(0, cursorRow_);
         c.setIntOut(1, cursorColumn_);
         break;
-    case 16:                                                // no tablet or mouse
-        c.setIntOut(0, 0);
+    case 16:                                                // a tablet or mouse?
+        c.setIntOut(0, pointer_ ? 1 : 0);
+        break;
+    case 18:                                                // show the graphics cursor
+        if (c.nptsin >= 1) {
+            locator_ = toDevice(c.ptsInX(0), c.ptsInY(0));
+        }
+        device_.setCursor(locator_);
+        break;
+    case 19:                                                // hide it
+        device_.setCursor(std::nullopt);
         break;
     default:
-        // 2, 3: graphics and text mode; 17 hard copy; 18, 19 graphics
-        // cursor: nothing to do or not supported, so nothing returned.
+        // 2, 3: graphics and text mode; 17 hard copy: nothing to do, so
+        // nothing returned.
         break;
+    }
+}
+
+// ── Locator input (function 28) ──
+//
+// The locator is a graphics cursor moved with the cursor keys (VT100 arrows,
+// or WordStar's ^E ^X ^S ^D), as most GSX-80 drivers did, and with the
+// pointer when there is one. Any other key, or a click, ends a request.
+// The key is returned in INTOUT[0]; mouse buttons as 32 (left) and 33
+// (right), as in GEM.
+
+namespace {
+constexpr int kLocatorStep = 8;   // pixels per cursor key
+constexpr int kEscKey = 0x1B;
+}
+
+std::optional<int> GsxEngine::locatorKey(std::uint8_t key, cpm::IBdosServices& services)
+{
+    int dx = 0;
+    int dy = 0;
+    switch (key) {
+    case 0x05: dy = -1; break;   // ^E
+    case 0x18: dy = 1; break;    // ^X
+    case 0x13: dx = -1; break;   // ^S
+    case 0x04: dx = 1; break;    // ^D
+    case kEscKey:
+        // An arrow key is ESC [ A (or ESC O A); the terminal sends it at once.
+        if (services.consoleKeyAvailable()) {
+            const std::optional<std::uint8_t> second = services.consoleReadKey();
+            if (second && (*second == '[' || *second == 'O') && services.consoleKeyAvailable()) {
+                const std::optional<std::uint8_t> third = services.consoleReadKey();
+                switch (third.value_or(0)) {
+                case 'A': dy = -1; break;
+                case 'B': dy = 1; break;
+                case 'C': dx = 1; break;
+                case 'D': dx = -1; break;
+                default: return kEscKey;
+                }
+                break;
+            }
+            return second.value_or(kEscKey);
+        }
+        return kEscKey;
+    default:
+        return key;
+    }
+    locator_.x = std::clamp(locator_.x + dx * kLocatorStep, 0, device_.width() - 1);
+    locator_.y = std::clamp(locator_.y + dy * kLocatorStep, 0, device_.height() - 1);
+    device_.setCursor(locator_);
+    return std::nullopt;
+}
+
+void GsxEngine::readLocator(Call& c, cpm::IBdosServices& services)
+{
+    if (c.nptsin >= 1) {
+        const Point start = toDevice(c.ptsInX(0), c.ptsInY(0));
+        locator_ = Point{std::clamp(start.x, 0, device_.width() - 1), std::clamp(start.y, 0, device_.height() - 1)};
+    }
+    auto answer = [&](std::optional<int> terminator) {
+        c.setPtsOut(0, std::lround(locator_.x * double(kNdcMax) / (device_.width() - 1)),
+                    std::lround((device_.height() - 1 - locator_.y) * double(kNdcMax) / (device_.height() - 1)));
+        if (terminator) {
+            c.setIntOut(0, *terminator);
+        }
+    };
+
+    if (locatorSample_) {
+        // Where it is now, and a key or click if there was one.
+        std::optional<int> terminator;
+        if (pointer_) {
+            if (const std::optional<Point> p = pointer_->pointerPosition()) {
+                locator_ = *p;
+            }
+            if (const std::optional<IGsxPointer::Press> press = pointer_->takePointerPress()) {
+                locator_ = press->position;
+                terminator = 31 + press->button;
+            }
+        }
+        while (!terminator && services.consoleKeyAvailable()) {
+            const std::optional<std::uint8_t> key = services.consoleReadKey();
+            if (!key) {
+                break;
+            }
+            terminator = locatorKey(*key, services);
+        }
+        answer(terminator);
+        return;
+    }
+
+    // Request: wait for a key or click.
+    device_.setCursor(locator_);
+    std::optional<int> terminator;
+    std::optional<Point> lastPointer;
+    while (!terminator) {
+        if (!pointer_) {
+            // Keys only: wait for each one.
+            const std::optional<std::uint8_t> key = services.consoleReadKey();
+            if (!key) {
+                break;   // no more input: the run ends
+            }
+            terminator = locatorKey(*key, services);
+            continue;
+        }
+        if (const std::optional<IGsxPointer::Press> press = pointer_->takePointerPress()) {
+            locator_ = press->position;
+            terminator = 31 + press->button;
+            break;
+        }
+        const std::optional<Point> p = pointer_->pointerPosition();
+        if (p && p != lastPointer) {
+            lastPointer = p;
+            locator_ = *p;
+            device_.setCursor(locator_);
+        }
+        if (services.consoleKeyAvailable()) {
+            const std::optional<std::uint8_t> key = services.consoleReadKey();
+            if (!key) {
+                break;
+            }
+            terminator = locatorKey(*key, services);
+            continue;
+        }
+        if (services.stopRequested()) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    device_.setCursor(std::nullopt);
+    if (terminator) {
+        answer(terminator);
     }
 }
 
@@ -447,8 +600,8 @@ void GsxEngine::writeWorkstationInfo(Call& c)
         1,                                        // area fill
         0,                                        // cell arrays
         0,                                        // palette: any RGB colour
-        0, 0, 0, 0,                               // locators, valuators, choice, string devices
-        0,                                        // output only
+        1, 0, 0, 0,                               // locators, valuators, choice, string devices
+        2,                                        // input and output
     };
     for (std::size_t i = 0; i < info.size(); ++i) {
         c.setIntOut(static_cast<int>(i), info[i]);
@@ -456,8 +609,8 @@ void GsxEngine::writeWorkstationInfo(Call& c)
     // PTSOUT: smallest and largest text, line width and marker height.
     const TextSize minText = device_.textSize(kMinCellHeight);
     const TextSize maxText = device_.textSize(kMaxCellHeight);
-    c.setPtsOut(0, toNdcX(minText.charWidth), toNdcY(minText.charHeight));
-    c.setPtsOut(1, toNdcX(maxText.charWidth), toNdcY(maxText.charHeight));
+    c.setPtsOut(0, toNdcX(minText.charWidth), toNdcY(kMinCellHeight));
+    c.setPtsOut(1, toNdcX(maxText.charWidth), toNdcY(kMaxCellHeight));
     c.setPtsOut(2, toNdcX(1), 0);
     c.setPtsOut(3, toNdcX(kMaxLineWidth), 0);
     c.setPtsOut(4, 0, toNdcY(kMinMarkerHeight));

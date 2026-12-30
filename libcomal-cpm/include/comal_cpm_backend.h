@@ -100,6 +100,13 @@ class IBdosServices : public IZ80Memory {
 public:
     /// Text to the console, as if the program had written it with BDOS 2.
     virtual void consoleWrite(const std::string& text) = 0;
+    /// A console key is waiting (does not block).
+    virtual bool consoleKeyAvailable() = 0;
+    /// The next console key, waiting for one. nullopt: there will be none,
+    /// and the run ends after the call.
+    virtual std::optional<std::uint8_t> consoleReadKey() = 0;
+    /// The run is being stopped (Stop in the IDE); a call that waits should return.
+    virtual bool stopRequested() = 0;
 };
 
 /// BDOS functions beyond CP/M's own, such as GSX graphics (function 115),

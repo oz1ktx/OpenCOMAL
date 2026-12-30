@@ -7,6 +7,8 @@
 #include <QGraphicsEllipseItem>
 #include <QGraphicsPixmapItem>
 #include <QResizeEvent>
+#include <QMouseEvent>
+#include <QtMath>
 #include <QGraphicsTextItem>
 #include <QMenu>
 #include <QAction>
@@ -35,6 +37,10 @@ GraphicsPanel::GraphicsPanel(QWidget *parent)
     view_->setRenderHint(QPainter::Antialiasing);
     layout->addWidget(view_);
 
+    // The mouse over a picture from showFrame() is reported (GSX locator).
+    view_->viewport()->setMouseTracking(true);
+    view_->viewport()->installEventFilter(this);
+
     // Context menu on the graphics view
     view_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(view_, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
@@ -62,6 +68,7 @@ void GraphicsPanel::showFrame(const QImage &frame)
         scene_->setBackgroundBrush(Qt::black);
         frameItem_ = scene_->addPixmap(pixmap);
         frameItem_->setTransformationMode(Qt::FastTransformation);   // sharp pixels
+        view_->viewport()->setCursor(Qt::CrossCursor);
         scene_->setSceneRect(pixmap.rect());
     } else {
         frameItem_->setPixmap(pixmap);
@@ -69,11 +76,41 @@ void GraphicsPanel::showFrame(const QImage &frame)
     view_->fitInView(frameItem_, Qt::KeepAspectRatio);
 }
 
+bool GraphicsPanel::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched != view_->viewport() || !frameItem_)
+        return QWidget::eventFilter(watched, event);
+    switch (event->type()) {
+    case QEvent::MouseMove:
+    case QEvent::MouseButtonPress: {
+        auto *mouse = static_cast<QMouseEvent *>(event);
+        const QPointF scenePos = view_->mapToScene(mouse->position().toPoint());
+        const QPoint pixel(qFloor(scenePos.x()), qFloor(scenePos.y()));
+        const bool over = frameItem_->pixmap().rect().contains(pixel);
+        int button = 0;
+        if (event->type() == QEvent::MouseButtonPress)
+            button = mouse->button() == Qt::LeftButton ? 1 : mouse->button() == Qt::RightButton ? 2 : 0;
+        emit pointerChanged(over, pixel, button);
+        // A right click is the program's: no context menu over a picture.
+        return button == 2;
+    }
+    case QEvent::ContextMenu:
+        return true;   // the right button belongs to the program
+    case QEvent::Leave:
+        emit pointerChanged(false, QPoint(), 0);
+        break;
+    default:
+        break;
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
 void GraphicsPanel::endFrame()
 {
     if (!frameItem_)
         return;
     frameItem_ = nullptr;   // scene_->clear() deletes it
+    view_->viewport()->unsetCursor();
     view_->resetTransform();
     scene_->setSceneRect(0, 0, 640, 480);
 }

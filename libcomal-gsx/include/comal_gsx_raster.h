@@ -28,8 +28,9 @@ public:
     void fillPolygon(const std::vector<Point>& points, const FillStyle& style, WriteMode mode, Rgb background) override;
     void text(Point position, const std::string& text, const TextStyle& style, WriteMode mode, Rgb background) override;
     TextSize textSize(int cellHeight) const override;
+    void setCursor(std::optional<Point> position) override;
 
-    /// A copy of the screen.
+    /// A copy of the screen, with the graphics cursor drawn over it.
     QImage frame() const;
     /// True once after each change: the frame is worth showing again.
     bool takeChanged() { return changed_.exchange(false); }
@@ -48,6 +49,7 @@ private:
     QImage image_;
     QImage area_;                // masks, used only while drawing one primitive
     QImage on_;
+    std::optional<Point> cursor_;   // guarded by mutex_
     std::atomic<bool> changed_{false};
 };
 

@@ -187,6 +187,12 @@ void RunWorker::provideKeys(const QByteArray &keys)
         backend_->provideKeys(keys);
 }
 
+void RunWorker::providePointer(bool over, const QPoint &position, int button)
+{
+    if (backend_)
+        backend_->providePointer(over, position, button);
+}
+
 void RunWorker::provideLine(const QString &line)
 {
     if (backend_)
