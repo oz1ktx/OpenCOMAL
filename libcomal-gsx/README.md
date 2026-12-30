@@ -30,6 +30,8 @@ graphics: it only offers `IBdosExtension`, a hook for BDOS functions it does not
   have no outline, so XOR fills stay correct. Polygons are filled odd-even.
 - **Text** uses the system's fixed-width font. Function 12's height is used as the character cell height (8 to 128
   pixels), as the programs tried with expect: DR Draw sizes its menu boxes from it.
+- **Circles** (GDP 4) take the radius from the 4th point when there are 4, as GSX-80 programs send them (DR Draw,
+  GSXTEST: centre, rim point twice, radius), and from the 3rd when there are 3 (GEM's `v_circle`).
 - **Counts**: functions with a fixed number of inputs (the attribute setters, function 14, escapes) read them
   whatever CONTRL[3] says, because some programs leave it at 0 (DR Graph sets its palette that way). Only Open
   Workstation, text and polygons use the counts.

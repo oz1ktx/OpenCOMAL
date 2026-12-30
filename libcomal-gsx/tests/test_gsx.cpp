@@ -152,6 +152,10 @@ void test_fills_and_primitives()
     a.call(engine, 11, {}, {{16384, 16384}, {0, 0}, {3277, 0}}, 4);   // circle, radius 64 pixels
     ASSERT_TRUE(device.calls.back().rfind("polyline", 0) == 0, "hollow fill needs an outline");
     ASSERT_TRUE(device.calls[device.calls.size() - 2].rfind("fill ", 0) == 0, "circle not filled");
+    // GSX-80's form (DR Draw): centre, the rim point twice, the radius in the 4th point.
+    const std::string gemCircle = device.calls[device.calls.size() - 2];
+    a.call(engine, 11, {}, {{16384, 16384}, {19661, 16384}, {19661, 16384}, {3277, 0}}, 4);
+    ASSERT_TRUE(device.calls[device.calls.size() - 2] == gemCircle, "4-point circle: " + device.calls[device.calls.size() - 2]);
     a.call(engine, 8, {'H', 'i'}, {{100, 200}});
     ASSERT_TRUE(device.calls.back().rfind("text (2,397) \"Hi\"", 0) == 0, "text: " + device.calls.back());
     PASS();

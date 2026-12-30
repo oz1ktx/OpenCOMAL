@@ -724,7 +724,9 @@ void GsxEngine::drawGdp(Call& c)
         break;
     }
     case kCircle: {
-        std::vector<Point> circle = arcPoints(first, radiusFrom(2), 0, 3600);
+        // GSX-80 programs (DR Draw, GSXTEST) send 4 points: centre, a point on the rim
+        // twice, and the radius in the 4th; GEM's v_circle sends 3, the radius in the 3rd.
+        std::vector<Point> circle = arcPoints(first, radiusFrom(c.nptsin >= 4 ? 3 : 2), 0, 3600);
         circle.pop_back();   // the last point is the first again
         drawFilled(circle);
         break;
