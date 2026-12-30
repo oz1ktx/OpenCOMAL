@@ -196,7 +196,8 @@ in the Graphics panel.
 
 Digital Research's DR Draw needs CP/M 3 (tick "Report CP/M 3.1 instead of 2.2" in Settings → Preferences → CP/M) and the locator: run
 `DRAW.COM` from a folder with its disk's files (rename `DRAW.CPM` to `DRAW.COM` if that is its name), point at a menu
-item and click. `Recall` and `SAMPLE1` show a sample picture.
+item and click. Its PICK is the left button (or Space) and DONE the right button (or Return). `Recall` and
+`SAMPLE1` show a sample picture.
 
 ## What works and what does not
 
