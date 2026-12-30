@@ -21,10 +21,13 @@ public:
     QFont editorFont() const;
     QFont outputFont() const;
     QString cpmDrivePath() const;
+    /// The Files panel's folder from the settings (the home folder when none is set).
+    static QString fileBrowserFolder();
 
 signals:
     void fontsApplied(const QFont &editorFont, const QFont &outputFont);
     void colorSchemeApplied(const QString &name);
+    void fileBrowserFolderApplied(const QString &folder);
 
 private slots:
     void onApply();
@@ -32,6 +35,7 @@ private slots:
     void onCancelClicked();
     void onResetDefaultsClicked();
     void onBrowseCpmDrivePath();
+    void onBrowseFileBrowserFolder();
     void loadSettings();
     void saveSettings();
 
@@ -49,6 +53,10 @@ private:
     QSpinBox      *outputFontSizeSpinBox_;
     QFont         outputFont_;
     QComboBox     *colorSchemeCombo_;
+
+    // Files panel
+    QLineEdit     *fileBrowserFolderEdit_;
+    QPushButton   *browseFileBrowserFolderButton_;
 
     // CP/M drive mapping
     QLineEdit     *cpmDrivePathEdit_;

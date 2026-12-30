@@ -473,6 +473,7 @@ void MainWindow::createPanels()
 
     // File browser — left
     fileBrowser_ = new FileBrowserPanel;
+    fileBrowser_->setRootPath(SettingsDialog::fileBrowserFolder());
     fileBrowserDock_ = new QDockWidget(tr("Files"), this);
     fileBrowserDock_->setObjectName("FilesDock");
     fileBrowserDock_->setWidget(fileBrowser_);
@@ -972,6 +973,7 @@ void MainWindow::onSettings()
     });
 
     connect(dialog, &SettingsDialog::colorSchemeApplied, directCommand_, &DirectCommandPanel::applyColorScheme);
+    connect(dialog, &SettingsDialog::fileBrowserFolderApplied, fileBrowser_, &FileBrowserPanel::setRootPath);
 
     if (dialog->exec() == QDialog::Accepted) {
         applyFontSettingsFromDialog(dialog);

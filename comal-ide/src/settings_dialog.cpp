@@ -18,12 +18,14 @@
 #include <QFileDialog>
 #include <QStandardPaths>
 #include <QSettings>
+#include <QDir>
 #include <QApplication>
 
 namespace {
 constexpr const char *kDefaultFontFamily = "Monospace";
 constexpr int kDefaultFontSize = 11;
 constexpr const char *kCpmDrivePathKey = "CpmDrive/HostPath";
+constexpr const char *kFileBrowserFolderKey = "FileBrowser/Folder";
 constexpr const char *kCpm3Key = "CpmDrive/ReportCpm3";
 constexpr const char *kColorSchemeKey = "OutputPanel/ColorScheme";
 
@@ -54,8 +56,23 @@ void SettingsDialog::createWidgets()
     auto *tabs = new QTabWidget(this);
     mainLayout->addWidget(tabs);
 
-    // One page for the IDE's look, then one per language backend that has
-    // settings of its own (only CP/M so far).
+    // A page for the IDE in general, one for its look, then one per language
+    // backend that has settings of its own (only CP/M so far).
+    auto *generalPage = new QWidget(tabs);
+    auto *generalPageLayout = new QVBoxLayout(generalPage);
+    tabs->addTab(generalPage, tr("General"));
+
+    auto *filesGroup = new QGroupBox(tr("Files Panel"), this);
+    auto *filesLayout = new QGridLayout(filesGroup);
+    filesLayout->addWidget(new QLabel(tr("Start folder:"), this), 0, 0);
+    fileBrowserFolderEdit_ = new QLineEdit(this);
+    fileBrowserFolderEdit_->setPlaceholderText(tr("Leave empty to use your home folder"));
+    browseFileBrowserFolderButton_ = new QPushButton(tr("Browse..."), this);
+    filesLayout->addWidget(fileBrowserFolderEdit_, 0, 1);
+    filesLayout->addWidget(browseFileBrowserFolderButton_, 0, 2);
+    generalPageLayout->addWidget(filesGroup);
+    generalPageLayout->addStretch();
+
     auto *appearancePage = new QWidget(tabs);
     auto *appearanceLayout = new QVBoxLayout(appearancePage);
     tabs->addTab(appearancePage, tr("Fonts && Colours"));
@@ -163,6 +180,7 @@ void SettingsDialog::connectSignals()
     connect(applyButton_, &QPushButton::clicked, this, &SettingsDialog::onApply);
     connect(resetDefaultsButton_, &QPushButton::clicked, this, &SettingsDialog::onResetDefaultsClicked);
     connect(browseCpmDrivePathButton_, &QPushButton::clicked, this, &SettingsDialog::onBrowseCpmDrivePath);
+    connect(browseFileBrowserFolderButton_, &QPushButton::clicked, this, &SettingsDialog::onBrowseFileBrowserFolder);
 }
 
 void SettingsDialog::loadSettings()
@@ -187,6 +205,7 @@ void SettingsDialog::loadSettings()
 
     selectColorScheme(colorSchemeCombo_, settings.value(kColorSchemeKey).toString());
 
+    fileBrowserFolderEdit_->setText(settings.value(kFileBrowserFolderKey, QString()).toString());
     cpmDrivePathEdit_->setText(settings.value(kCpmDrivePathKey, QString()).toString());
     cpm3CheckBox_->setChecked(settings.value(kCpm3Key, false).toBool());
 }
@@ -203,6 +222,7 @@ void SettingsDialog::saveSettings()
     settings.setValue("OutputFont/Family", outputFontCombo_->currentFont().family());
     settings.setValue("OutputFont/Size", outputFontSizeSpinBox_->value());
     settings.setValue(kColorSchemeKey, colorSchemeCombo_->currentText());
+    settings.setValue(kFileBrowserFolderKey, fileBrowserFolderEdit_->text().trimmed());
     settings.setValue(kCpmDrivePathKey, cpmDrivePathEdit_->text().trimmed());
     settings.setValue(kCpm3Key, cpm3CheckBox_->isChecked());
 
@@ -216,6 +236,7 @@ void SettingsDialog::onApply()
     outputFont_ = QFont(outputFontCombo_->currentFont().family(), outputFontSizeSpinBox_->value());
     emit fontsApplied(editorFont_, outputFont_);
     emit colorSchemeApplied(colorSchemeCombo_->currentText());
+    emit fileBrowserFolderApplied(fileBrowserFolder());
 }
 
 void SettingsDialog::onOkClicked()
@@ -236,6 +257,7 @@ void SettingsDialog::onResetDefaultsClicked()
     outputFontCombo_->setCurrentFont(QFont(kDefaultFontFamily));
     outputFontSizeSpinBox_->setValue(kDefaultFontSize);
     selectColorScheme(colorSchemeCombo_, DirectCommandPanel::defaultColorScheme());
+    fileBrowserFolderEdit_->clear();
     cpmDrivePathEdit_->clear();
     cpm3CheckBox_->setChecked(false);
 
@@ -254,6 +276,24 @@ void SettingsDialog::onBrowseCpmDrivePath()
     if (!folder.isEmpty()) {
         cpmDrivePathEdit_->setText(folder);
     }
+}
+
+void SettingsDialog::onBrowseFileBrowserFolder()
+{
+    const QString current = fileBrowserFolderEdit_->text().trimmed();
+    const QString folder = QFileDialog::getExistingDirectory(
+        this, tr("Select Start Folder for the Files Panel"),
+        current.isEmpty() ? QDir::homePath() : current, QFileDialog::ShowDirsOnly);
+    if (!folder.isEmpty()) {
+        fileBrowserFolderEdit_->setText(folder);
+    }
+}
+
+QString SettingsDialog::fileBrowserFolder()
+{
+    QSettings settings("OpenCOMAL", "IDE");
+    const QString folder = settings.value(kFileBrowserFolderKey, QString()).toString().trimmed();
+    return !folder.isEmpty() && QDir(folder).exists() ? folder : QDir::homePath();
 }
 
 QFont SettingsDialog::editorFont() const
