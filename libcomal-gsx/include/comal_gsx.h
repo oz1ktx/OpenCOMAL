@@ -108,6 +108,9 @@ public:
     /// The graphics cursor (locator input, escapes 18 and 19), shown over the
     /// picture without changing it; nullopt hides it.
     virtual void setCursor(std::optional<Point> /*position*/) {}
+    /// The colour on the screen at @p position, for Inquire Cell Array;
+    /// nullopt when the device cannot read back.
+    virtual std::optional<Rgb> pixel(Point /*position*/) const { return std::nullopt; }
 };
 
 /// A pointing device over the GSX screen, such as the mouse over the IDE's
@@ -150,10 +153,29 @@ private:
     struct Call;
     void openWorkstation(Call& c);
     void escape(Call& c, cpm::IBdosServices& services);
+    /// A key from the console terminal, with VT100 cursor and page keys (and
+    /// WordStar's ^E ^X ^S ^D) decoded; raw holds the bytes it came as.
+    struct Key {
+        enum class Kind { Char, Up, Down, Left, Right, PageUp, PageDown };
+        Kind kind{Kind::Char};
+        std::uint8_t ch{0};
+        std::string raw;
+    };
+    /// The next key, waiting for one when @p wait; nullopt when there is none
+    /// (sample) or input has ended.
+    static std::optional<Key> readKey(cpm::IBdosServices& services, bool wait);
+    /// Gives a key back to the program, which reads it next.
+    static void unreadKey(cpm::IBdosServices& services, const Key& key);
+
     void readLocator(Call& c, cpm::IBdosServices& services);
     /// One key while the locator is read: moves it (cursor keys) and returns
     /// nullopt, or returns the key that ends the input.
-    std::optional<int> locatorKey(std::uint8_t key, cpm::IBdosServices& services);
+    std::optional<int> locatorKey(const Key& key);
+    void readValuator(Call& c, cpm::IBdosServices& services);
+    void readChoice(Call& c, cpm::IBdosServices& services);
+    void readString(Call& c, cpm::IBdosServices& services);
+    void drawCellArray(Call& c);
+    void inquireCellArray(Call& c);
     void writeWorkstationInfo(Call& c);
     void drawPolyline(const std::vector<Point>& points, const LineStyle& style);
     void drawFilled(const std::vector<Point>& points);
@@ -190,7 +212,8 @@ private:
     WriteMode writeMode_{WriteMode::Replace};
     int cursorRow_{1};      // text screen, 1-based, as far as the escapes moved it
     int cursorColumn_{1};
-    bool locatorSample_{false};   // function 33: the locator is in sample mode
+    // Function 33: which input classes (1 locator, 2 valuator, 3 choice, 4 string) are in sample mode.
+    std::array<bool, 5> sampleMode_{};
     Point locator_;               // where the locator is, in device pixels
     std::optional<int> pendingKey_;   // sample mode: a key or click held back while a move is reported
 };

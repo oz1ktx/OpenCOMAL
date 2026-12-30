@@ -41,6 +41,9 @@ enum Function {
     kInquireColour = 26,
     kInquireCellArray = 27,
     kReadLocator = 28,
+    kReadValuator = 29,
+    kReadChoice = 30,
+    kReadString = 31,
     kWriteMode = 32,
     kInputMode = 33,
 };
@@ -60,6 +63,10 @@ constexpr int kDefaultMarkerHeight = 9;
 // reading the whole of memory.
 constexpr int kMaxCount = 1024;
 constexpr int kNdcMax = 32767;
+constexpr int kMaxCells = 16384;   // cell array entries read or written in one call
+
+// Input device classes (function 33).
+enum InputClass { kLocatorClass = 1, kValuatorClass = 2, kChoiceClass = 3, kStringClass = 4 };
 
 // The colours a GSX driver starts with: 0 black, 1 red, 2 green, 3 blue,
 // 4 cyan, 5 yellow, 6 magenta, 7 and up white. RGB in thousandths.
@@ -105,6 +112,10 @@ struct GsxEngine::Call {
     {
         memory.writeWord(static_cast<std::uint16_t>(intout + 2 * i), static_cast<std::uint16_t>(value));
         nintout = std::max(nintout, i + 1);
+    }
+    void setContrl(int i, int value)
+    {
+        memory.writeWord(static_cast<std::uint16_t>(contrl + 2 * i), static_cast<std::uint16_t>(value));
     }
     void setPtsOut(int i, int x, int y)
     {
@@ -246,12 +257,7 @@ void GsxEngine::call(std::uint16_t parameterBlock, cpm::IBdosServices& memory)
         }
         break;
     case kCellArray:
-        // Not supported yet: like most GSX drivers, outline the area.
-        if (c.nptsin >= 2) {
-            const Point a = toDevice(c.ptsInX(0), c.ptsInY(0));
-            const Point b = toDevice(c.ptsInX(1), c.ptsInY(1));
-            drawPolyline({a, {b.x, a.y}, b, {a.x, b.y}, a}, LineStyle{colour(lineColour_), 1, 1});
-        }
+        drawCellArray(c);
         break;
     case kGdp:
         drawGdp(c);
@@ -344,23 +350,34 @@ void GsxEngine::call(std::uint16_t parameterBlock, cpm::IBdosServices& memory)
         c.setIntOut(0, static_cast<int>(writeMode_));
         break;
     }
+    case kInquireCellArray:
+        inquireCellArray(c);
+        break;
     case kReadLocator:
         readLocator(c, memory);
         break;
+    case kReadValuator:
+        readValuator(c, memory);
+        break;
+    case kReadChoice:
+        readChoice(c, memory);
+        break;
+    case kReadString:
+        readString(c, memory);
+        break;
     case kInputMode: {
         // INTIN[0] the device class (1 locator, 2 valuator, 3 choice,
-        // 4 string), INTIN[1] the mode (1 request, 2 sample). Only the
-        // locator exists.
+        // 4 string), INTIN[1] the mode (1 request, 2 sample).
+        const int inputClass = c.intIn(0);
         const int mode = c.intIn(1) == 2 ? 2 : 1;
-        if (c.intIn(0) == 1) {
-            locatorSample_ = mode == 2;
+        if (inputClass >= kLocatorClass && inputClass <= kStringClass) {
+            sampleMode_[static_cast<std::size_t>(inputClass)] = mode == 2;
         }
         c.setIntOut(0, mode);
         break;
     }
     default:
-        // Inquire cell array, valuator, choice and string input, and anything
-        // unknown: nothing returned, which programs take as not supported.
+        // Anything unknown: nothing returned, which programs take as not supported.
         break;
     }
 
@@ -440,35 +457,85 @@ constexpr int kLocatorStep = 8;   // pixels per cursor key
 constexpr int kEscKey = 0x1B;
 }
 
-std::optional<int> GsxEngine::locatorKey(std::uint8_t key, cpm::IBdosServices& services)
+std::optional<GsxEngine::Key> GsxEngine::readKey(cpm::IBdosServices& services, bool wait)
+{
+    if (!wait && !services.consoleKeyAvailable()) {
+        return std::nullopt;
+    }
+    const std::optional<std::uint8_t> first = services.consoleReadKey();
+    if (!first) {
+        return std::nullopt;
+    }
+    Key key{Key::Kind::Char, *first, std::string(1, static_cast<char>(*first))};
+    // Reads the next byte of an escape sequence; the terminal sends them at once.
+    auto next = [&]() -> std::optional<std::uint8_t> {
+        if (!services.consoleKeyAvailable()) {
+            return std::nullopt;
+        }
+        const std::optional<std::uint8_t> byte = services.consoleReadKey();
+        if (byte) {
+            key.raw.push_back(static_cast<char>(*byte));
+        }
+        return byte;
+    };
+    switch (*first) {
+    case 0x05: key.kind = Key::Kind::Up; break;      // ^E
+    case 0x18: key.kind = Key::Kind::Down; break;    // ^X
+    case 0x13: key.kind = Key::Kind::Left; break;    // ^S
+    case 0x04: key.kind = Key::Kind::Right; break;   // ^D
+    case kEscKey: {
+        // ESC [ A (or ESC O A) for the arrows, ESC [ 5 ~ and ESC [ 6 ~ for Page Up and Down.
+        const std::optional<std::uint8_t> second = next();
+        if (second != '[' && second != 'O') {
+            break;
+        }
+        switch (next().value_or(0)) {
+        case 'A': key.kind = Key::Kind::Up; break;
+        case 'B': key.kind = Key::Kind::Down; break;
+        case 'C': key.kind = Key::Kind::Right; break;
+        case 'D': key.kind = Key::Kind::Left; break;
+        case '5':
+            if (next() == '~') {
+                key.kind = Key::Kind::PageUp;
+            }
+            break;
+        case '6':
+            if (next() == '~') {
+                key.kind = Key::Kind::PageDown;
+            }
+            break;
+        default:
+            break;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    return key;
+}
+
+void GsxEngine::unreadKey(cpm::IBdosServices& services, const Key& key)
+{
+    for (auto it = key.raw.rbegin(); it != key.raw.rend(); ++it) {
+        services.consoleUnreadKey(static_cast<std::uint8_t>(*it));
+    }
+}
+
+std::optional<int> GsxEngine::locatorKey(const Key& key)
 {
     int dx = 0;
     int dy = 0;
-    switch (key) {
-    case 0x05: dy = -1; break;   // ^E
-    case 0x18: dy = 1; break;    // ^X
-    case 0x13: dx = -1; break;   // ^S
-    case 0x04: dx = 1; break;    // ^D
-    case kEscKey:
-        // An arrow key is ESC [ A (or ESC O A); the terminal sends it at once.
-        if (services.consoleKeyAvailable()) {
-            const std::optional<std::uint8_t> second = services.consoleReadKey();
-            if (second && (*second == '[' || *second == 'O') && services.consoleKeyAvailable()) {
-                const std::optional<std::uint8_t> third = services.consoleReadKey();
-                switch (third.value_or(0)) {
-                case 'A': dy = -1; break;
-                case 'B': dy = 1; break;
-                case 'C': dx = 1; break;
-                case 'D': dx = -1; break;
-                default: return kEscKey;
-                }
-                break;
-            }
-            return second.value_or(kEscKey);
-        }
-        return kEscKey;
-    default:
-        return key;
+    switch (key.kind) {
+    case Key::Kind::Up: dy = -1; break;
+    case Key::Kind::Down: dy = 1; break;
+    case Key::Kind::Left: dx = -1; break;
+    case Key::Kind::Right: dx = 1; break;
+    case Key::Kind::PageUp:
+    case Key::Kind::PageDown:
+        return std::nullopt;   // not the locator's
+    case Key::Kind::Char:
+        return key.ch;
     }
     locator_.x = std::clamp(locator_.x + dx * kLocatorStep, 0, device_.width() - 1);
     locator_.y = std::clamp(locator_.y + dy * kLocatorStep, 0, device_.height() - 1);
@@ -490,8 +557,8 @@ void GsxEngine::readLocator(Call& c, cpm::IBdosServices& services)
         }
     };
 
-    if (locatorSample_) {
-        // As in GEM: a position only if it moved, a key or click only if there was one.
+    if (sampleMode_[kLocatorClass]) {
+        // As in GEM: a point only if it moved, a key or click only if there was one.
         // Programs handle a move and ignore a key returned with it (DR Draw), so a
         // key that comes with a move is held back for the next sample.
         if (pendingKey_) {
@@ -509,12 +576,12 @@ void GsxEngine::readLocator(Call& c, cpm::IBdosServices& services)
                 terminator = 31 + press->button;
             }
         }
-        while (!terminator && services.consoleKeyAvailable()) {
-            const std::optional<std::uint8_t> key = services.consoleReadKey();
+        while (!terminator) {
+            const std::optional<Key> key = readKey(services, false);
             if (!key) {
                 break;
             }
-            terminator = locatorKey(*key, services);
+            terminator = locatorKey(*key);
         }
         if (locator_ != start) {
             pendingKey_ = terminator;
@@ -532,11 +599,11 @@ void GsxEngine::readLocator(Call& c, cpm::IBdosServices& services)
     while (!terminator) {
         if (!pointer_) {
             // Keys only: wait for each one.
-            const std::optional<std::uint8_t> key = services.consoleReadKey();
+            const std::optional<Key> key = readKey(services, true);
             if (!key) {
                 break;   // no more input: the run ends
             }
-            terminator = locatorKey(*key, services);
+            terminator = locatorKey(*key);
             continue;
         }
         if (const std::optional<IGsxPointer::Press> press = pointer_->takePointerPress()) {
@@ -550,12 +617,8 @@ void GsxEngine::readLocator(Call& c, cpm::IBdosServices& services)
             locator_ = *p;
             device_.setCursor(locator_);
         }
-        if (services.consoleKeyAvailable()) {
-            const std::optional<std::uint8_t> key = services.consoleReadKey();
-            if (!key) {
-                break;
-            }
-            terminator = locatorKey(*key, services);
+        if (const std::optional<Key> key = readKey(services, false)) {
+            terminator = locatorKey(*key);
             continue;
         }
         if (services.stopRequested()) {
@@ -567,6 +630,239 @@ void GsxEngine::readLocator(Call& c, cpm::IBdosServices& services)
     if (terminator) {
         answer(terminator);
     }
+}
+
+void GsxEngine::readValuator(Call& c, cpm::IBdosServices& services)
+{
+    // INTIN[0] the device, INTIN[1] the value to start from. The arrow keys
+    // change it by 1, Page Up and Page Down by 10; in request mode Return
+    // (or any other key) ends.
+    auto step = [](const Key& key) {
+        switch (key.kind) {
+        case Key::Kind::Up: return 1;
+        case Key::Kind::Down: return -1;
+        case Key::Kind::PageUp: return 10;
+        case Key::Kind::PageDown: return -10;
+        default: return 0;
+        }
+    };
+    int value = c.intIn(1);
+    auto change = [&](int by) { value = std::clamp(value + by, -32768, 32767); };
+    if (sampleMode_[kValuatorClass]) {
+        bool changed = false;
+        while (const std::optional<Key> key = readKey(services, false)) {
+            if (const int by = step(*key)) {
+                change(by);
+                changed = true;
+            } else {
+                unreadKey(services, *key);   // the program's, such as ESC
+                break;
+            }
+        }
+        if (changed) {
+            c.setIntOut(0, value);
+        }
+        return;
+    }
+    while (const std::optional<Key> key = readKey(services, true)) {
+        if (const int by = step(*key)) {
+            change(by);
+        } else if (key->kind == Key::Kind::Char) {
+            c.setIntOut(0, value);
+            return;
+        }
+    }
+}
+
+void GsxEngine::readChoice(Call& c, cpm::IBdosServices& services)
+{
+    // INTIN[0] the device. Keys 1 to 9 are choices 1 to 9, and 0 is choice 10.
+    auto choiceOf = [](const Key& key) -> std::optional<int> {
+        if (key.kind != Key::Kind::Char || key.ch < '0' || key.ch > '9') {
+            return std::nullopt;
+        }
+        return key.ch == '0' ? 10 : key.ch - '0';
+    };
+    if (sampleMode_[kChoiceClass]) {
+        if (const std::optional<Key> key = readKey(services, false)) {
+            if (const std::optional<int> choice = choiceOf(*key)) {
+                c.setIntOut(0, *choice);
+            } else {
+                unreadKey(services, *key);
+            }
+        }
+        return;
+    }
+    while (const std::optional<Key> key = readKey(services, true)) {
+        if (const std::optional<int> choice = choiceOf(*key)) {
+            c.setIntOut(0, *choice);
+            return;
+        }
+    }
+}
+
+void GsxEngine::readString(Call& c, cpm::IBdosServices& services)
+{
+    // INTIN[0] the device, INTIN[1] the longest string, INTIN[2] echo (1) or
+    // not (0). The string is typed in the console terminal and echoed there,
+    // not at the echo position in PTSIN: the text screen is the terminal.
+    const int longest = std::clamp(std::abs(c.intIn(1)), 0, kMaxCount);
+    const bool echo = c.intIn(2) != 0;
+    std::string text;
+    auto add = [&](std::uint8_t ch) {
+        text.push_back(static_cast<char>(ch));
+        if (echo) {
+            services.consoleWrite(std::string(1, static_cast<char>(ch)));
+            cursorColumn_ = std::min(cursorColumn_ + 1, kTextColumns);
+        }
+    };
+    auto printable = [](const Key& key) { return key.kind == Key::Kind::Char && key.ch >= 0x20 && key.ch < 0x7F; };
+    if (sampleMode_[kStringClass]) {
+        // What has been typed since the last sample.
+        while (static_cast<int>(text.size()) < longest) {
+            const std::optional<Key> key = readKey(services, false);
+            if (!key) {
+                break;
+            }
+            if (!printable(*key)) {
+                unreadKey(services, *key);
+                break;
+            }
+            add(key->ch);
+        }
+    } else {
+        // A line, ended by Return or when it is full; Backspace and Delete edit it.
+        while (static_cast<int>(text.size()) < longest) {
+            const std::optional<Key> key = readKey(services, true);
+            if (!key) {
+                return;   // no more input: the run ends
+            }
+            if (key->kind != Key::Kind::Char) {
+                continue;
+            }
+            if (key->ch == '\r' || key->ch == '\n') {
+                break;
+            }
+            if (key->ch == 0x08 || key->ch == 0x7F) {
+                if (!text.empty()) {
+                    text.pop_back();
+                    if (echo) {
+                        services.consoleWrite("\b \b");
+                        cursorColumn_ = std::max(cursorColumn_ - 1, 1);
+                    }
+                }
+                continue;
+            }
+            if (printable(*key)) {
+                add(key->ch);
+            }
+        }
+    }
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        c.setIntOut(static_cast<int>(i), static_cast<std::uint8_t>(text[i]));
+    }
+}
+
+// ── Cell arrays ──
+
+namespace {
+
+/// The device pixels a cell array covers: PTSIN[0] and [1] are opposite corners.
+struct CellArea {
+    int left, top, width, height;
+};
+
+} // namespace
+
+void GsxEngine::drawCellArray(Call& c)
+{
+    // CONTRL[5] the length of a row in INTIN, [6] the cells used in each row,
+    // [7] the number of rows, [8] the write mode. INTIN holds colour indices,
+    // row by row from the top.
+    if (c.nptsin < 2) {
+        return;
+    }
+    const Point a = toDevice(c.ptsInX(0), c.ptsInY(0));
+    const Point b = toDevice(c.ptsInX(1), c.ptsInY(1));
+    const CellArea area{std::min(a.x, b.x), std::min(a.y, b.y), std::abs(b.x - a.x) + 1, std::abs(b.y - a.y) + 1};
+    const int rowLength = c.contrlWord(5);
+    const int columns = c.contrlWord(6);
+    const int rows = c.contrlWord(7);
+    if (rowLength < 1 || columns < 1 || columns > rowLength || rows < 1 || rowLength * rows > kMaxCells) {
+        // Nothing usable: outline the area, as GSX drivers without cell arrays did.
+        drawPolyline({a, {b.x, a.y}, b, {a.x, b.y}, a}, LineStyle{colour(lineColour_), 1, 1});
+        return;
+    }
+    const int requestedMode = c.contrlWord(8);
+    const WriteMode mode = requestedMode >= 1 && requestedMode <= 4 ? static_cast<WriteMode>(requestedMode) : writeMode_;
+    for (int row = 0; row < rows; ++row) {
+        const int y0 = area.top + area.height * row / rows;
+        const int y1 = area.top + area.height * (row + 1) / rows;
+        if (y1 == y0) {
+            continue;
+        }
+        // Cells of one colour next to each other are filled as one rectangle.
+        for (int column = 0; column < columns;) {
+            const int index = c.intIn(row * rowLength + column);
+            int end = column + 1;
+            while (end < columns && c.intIn(row * rowLength + end) == index) {
+                ++end;
+            }
+            const int x0 = area.left + area.width * column / columns;
+            const int x1 = area.left + area.width * end / columns;
+            // Colour 0 is the background, as a pattern's 0 bits are: transparent
+            // mode leaves those cells alone, and erase mode paints only those.
+            const bool background = validColour(index) == 0;
+            if (x1 > x0 && !(mode == WriteMode::Transparent && background)
+                && !(mode == WriteMode::Erase && !background)) {
+                device_.fillPolygon({{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}},
+                                    FillStyle{colour(validColour(index)), Interior::Solid, 1},
+                                    mode == WriteMode::Erase ? WriteMode::Replace : mode, palette_[0]);
+            }
+            column = end;
+        }
+    }
+}
+
+void GsxEngine::inquireCellArray(Call& c)
+{
+    // CONTRL[5] the length of a row in INTOUT, [6] the number of rows. Returns
+    // the colour index at the centre of each cell (-1 when no palette entry
+    // has that colour), the cells used per row and the rows in CONTRL[7] and
+    // [8], and in [9] whether any cell was -1.
+    if (c.nptsin < 2) {
+        return;
+    }
+    const Point a = toDevice(c.ptsInX(0), c.ptsInY(0));
+    const Point b = toDevice(c.ptsInX(1), c.ptsInY(1));
+    const CellArea area{std::min(a.x, b.x), std::min(a.y, b.y), std::abs(b.x - a.x) + 1, std::abs(b.y - a.y) + 1};
+    const int rowLength = c.contrlWord(5);
+    const int rows = std::min(c.contrlWord(6), area.height);
+    const int columns = std::min(rowLength, area.width);
+    if (rowLength < 1 || rows < 1 || rowLength * rows > kMaxCells) {
+        return;
+    }
+    bool invalid = false;
+    for (int row = 0; row < rows; ++row) {
+        const int y = area.top + (2 * row + 1) * area.height / (2 * rows);
+        for (int column = 0; column < columns; ++column) {
+            const int x = area.left + (2 * column + 1) * area.width / (2 * columns);
+            int index = -1;
+            if (const std::optional<Rgb> rgb = device_.pixel(Point{x, y})) {
+                for (int i = 0; i < kColours; ++i) {
+                    if (palette_[i] == *rgb) {
+                        index = i;
+                        break;
+                    }
+                }
+            }
+            invalid = invalid || index < 0;
+            c.setIntOut(row * rowLength + column, index);
+        }
+    }
+    c.setContrl(7, columns);
+    c.setContrl(8, rows);
+    c.setContrl(9, invalid ? 1 : 0);
 }
 
 void GsxEngine::openWorkstation(Call& c)
@@ -611,9 +907,9 @@ void GsxEngine::writeWorkstationInfo(Call& c)
         1,                                        // colour
         1,                                        // text rotation
         1,                                        // area fill
-        0,                                        // cell arrays
+        1,                                        // cell arrays
         0,                                        // palette: any RGB colour
-        1, 0, 0, 0,                               // locators, valuators, choice, string devices
+        1, 1, 1, 1,                               // locators, valuators, choice, string devices
         2,                                        // input and output
     };
     for (std::size_t i = 0; i < info.size(); ++i) {

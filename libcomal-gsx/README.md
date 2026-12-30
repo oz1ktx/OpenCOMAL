@@ -21,8 +21,8 @@ graphics: it only offers `IBdosExtension`, a hook for BDOS functions it does not
 
 - **Workstation info** (Open Workstation's 45 INTOUT values) follows GEM's `v_opnwk` layout, as John Elliott's
   GSXTEST reads it. The device reports continuous text sizes, line widths and marker sizes, 6 line types, 5 marker
-  types, 6 patterns, 6 hatches, 16 colours, 5 GDPs (bar, arc, pie, circle, text), colour, text rotation and fill, one
-  locator, and no other input devices or cell arrays.
+  types, 6 patterns, 6 hatches, 16 colours, 5 GDPs (bar, arc, pie, circle, text), colour, text rotation and fill, cell
+  arrays, and one input device of each class (locator, valuator, choice, string).
 - **Colour 0 to 7** start as black, red, green, blue, cyan, yellow, magenta, white, as GSX drivers did. The screen is
   true colour: changing a palette entry (function 14) affects what is drawn next, not what is on the screen.
 - **Only device numbers 1–9** (screens) open. Others return nothing, so the program sees the open fail.
@@ -45,12 +45,23 @@ graphics: it only offers `IBdosExtension`, a hook for BDOS functions it does not
   returns at once and, as in GEM, gives a point only if the locator moved and a key only if one was pressed; a key
   that comes with a move waits for the next sample, because DR Draw ignores a key returned with a point. A request shows a crosshair at the locator (`IGsxDevice::setCursor`), as escapes 18 and 19 do;
   escape 16 says whether there is a pointer. Key input and stop requests come through `IBdosServices`.
-- **Unsupported calls** (valuator, choice, string, cell array inquiries, hard copy) return no values, which programs
-  take as "not supported". Cell arrays draw their outline.
+- **Other input** comes from the console terminal; INTIN[0] is the device number, as for the locator. The
+  valuator (29) starts at INTIN[1]; the arrow keys change it by 1, Page Up and Page Down by 10, and in request
+  mode Return ends it. Choice (30): keys 1 to 9 are choices 1 to 9, and 0 is 10. String (31): a line of at most
+  INTIN[1] characters, echoed in the terminal when INTIN[2] is 1 (not at the PTSIN echo position: the text screen
+  is the terminal), with Backspace/Delete, ended by Return. In sample mode a key that is not for the device goes
+  back to the program (`IBdosServices::consoleUnreadKey`), so a program polling the BDOS for ESC still sees it.
+- **Cell arrays** (10): CONTRL[5] the row length, [6] the cells used per row, [7] the rows, [8] the write mode;
+  colours row by row from the top. Colour 0 counts as background, as a pattern's 0 bits do: transparent mode skips
+  those cells and erase mode paints only them. Inquire Cell Array (27) reads the colour at each cell's centre back
+  through `IGsxDevice::pixel` and returns -1 (and sets the invalid flag in CONTRL[9]) when no palette entry has it.
+- **Unsupported calls** (hard copy and the other printer and plotter escapes) return no values, which programs
+  take as "not supported".
 
 ## Tried with
 
-- John Elliott's GSXTEST (`tests/cpm/gsx`, the CTests).
+- John Elliott's GSXTEST (`tests/cpm/gsx`, the CTests). Its string request test hangs after the call returns,
+  in GSXTEST's own code (a `DCX B` / `JNZ` loop: DCX sets no flags).
 - Digital Research's DR Graph 1.0 (1983, not in the repository: its licence is unclear). Menus through the escapes,
   charts in lines, filled bars with patterns, and its own stroked lettering; it sets its palette with function 14.
 - Digital Research's DR Draw 1.0 (not in the repository either). Needs CP/M 3 and the locator; menus are drawn in
@@ -58,8 +69,7 @@ graphics: it only offers `IBdosExtension`, a hook for BDOS functions it does not
 
 ## Not yet
 
-Input other than the locator (valuator, choice, string), cell arrays, and other devices (plotter 11, printer 21,
-metafile 31).
+Other devices (plotter 11, printer 21, metafile 31), and more than one font.
 
 ## Tests
 

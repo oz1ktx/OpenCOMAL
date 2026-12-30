@@ -105,6 +105,9 @@ public:
     /// The next console key, waiting for one. nullopt: there will be none,
     /// and the run ends after the call.
     virtual std::optional<std::uint8_t> consoleReadKey() = 0;
+    /// Puts a key read with consoleReadKey back, in front of the others: the
+    /// program reads it next. To give back several, give the last one first.
+    virtual void consoleUnreadKey(std::uint8_t key) = 0;
     /// The run is being stopped (Stop in the IDE); a call that waits should return.
     virtual bool stopRequested() = 0;
 };

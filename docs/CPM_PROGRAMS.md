@@ -174,9 +174,13 @@ with 16 colours:
 - the locator (pointer input): move the mouse over the Graphics panel and click (left or right button), or use the
   arrow keys in the console terminal and press any other key to select. A crosshair shows where the locator is.
   Clicking the picture does not take the keyboard from the console terminal, so you can click and then type
+- the other input devices, all in the console terminal: a valuator (a number: arrow keys up and down change it by 1,
+  Page Up and Page Down by 10, Return ends), a choice (keys 1 to 9, and 0 for choice 10) and strings (typed and
+  ended with Return)
+- cell arrays (pictures made of coloured cells), and reading them back
 
-Not yet: the other input functions (valuator, choice, string), cell arrays, and devices other than the screen
-(plotters, printers). A program asking for those gets no answer, which GSX programs take as "not supported".
+Not yet: devices other than the screen (plotters, printers). A program asking for those gets no answer, which GSX
+programs take as "not supported".
 
 GSX programs are usually shipped with a loader in front, added by Digital Research's GENGRAF, which loads `GSX.SYS` and
 a device driver named in `ASSIGN.SYS`. You do not need those files: the loader is skipped and the program starts

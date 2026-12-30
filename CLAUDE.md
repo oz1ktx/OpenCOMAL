@@ -102,7 +102,7 @@ bash tests/run_tests.sh                               # COMAL program tests only
   names `z80_com_loader` and `z80_backend_bdos`). Check runtime output through `z80RuntimeOutput`, not `errorMessage`.
   The `cpm_*` CTests run original CP/M binaries from `tests/cpm/` through `cpm-run` and match on their output.
 - GSX: libcomal-cpm only has the generic `IBdosExtension` hook (`RunRequest::bdosExtensions`: extra BDOS functions, given `IBdosServices`
-  (memory, console output and key input, `stopRequested`), and `programStarting` when a program is about to run at 0100h). All graphics code is in `libcomal-gsx`. `Z80Backend` owns a `RasterGsxDevice`; `RunWorker` polls it
+  (memory, console output and key input, `consoleUnreadKey` to give a key back, `stopRequested`), and `programStarting` when a program is about to run at 0100h). All graphics code is in `libcomal-gsx`. `Z80Backend` owns a `RasterGsxDevice`; `RunWorker` polls it
   (`ILanguageBackend::takeGraphicsFrame`) on its output timer and emits `graphicsFrame`, shown by `GraphicsPanel::showFrame`.
   The mouse over the frame (`GraphicsPanel::pointerChanged` → `RunWorker::providePointer`) is the GSX locator: `Z80Backend` is the
   `IGsxPointer` in the IDE only; headless runs move the locator with keys.

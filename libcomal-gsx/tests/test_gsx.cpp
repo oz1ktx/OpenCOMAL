@@ -42,6 +42,7 @@ public:
         keys.erase(0, 1);
         return key;
     }
+    void consoleUnreadKey(std::uint8_t key) override { keys.insert(keys.begin(), static_cast<char>(key)); }
     bool stopRequested() override { return false; }
     std::array<std::uint8_t, 65536> bytes{};
     std::string console;
@@ -239,6 +240,97 @@ void test_locator_input()
     PASS();
 }
 
+void test_other_input_devices()
+{
+    TEST(other_input_devices);
+    Memory memory;
+    RecordingGsxDevice device;
+    GsxEngine engine(device);
+    Arrays a(memory);
+    a.call(engine, 1, {1}, {});
+    ASSERT_TRUE(a.intout(38) == 1 && a.intout(41) == 1 && a.intout(42) == 1 && a.intout(43) == 1,
+                "cell arrays, a valuator, a choice and a string device should be reported");
+
+    // Valuator, request: Page Up +10, Up +1, Down twice -2, then Return.
+    memory.keys = "\x1b[5~\x1b[A\x1b[B\x1b[B\r";
+    a.call(engine, 29, {1, 100}, {});
+    ASSERT_TRUE(a.nintout() == 1 && a.intout(0) == 109, "valuator: " + std::to_string(a.intout(0)));
+    ASSERT_TRUE(memory.keys.empty(), "valuator keys used");
+    // Sample: Page Down -10; the ESC after it is the program's and is given back.
+    a.call(engine, 33, {2, 2}, {});
+    memory.keys = "\x1b[6~\x1b";
+    a.call(engine, 29, {1, 50}, {});
+    ASSERT_TRUE(a.nintout() == 1 && a.intout(0) == 40, "valuator sample: " + std::to_string(a.intout(0)));
+    ASSERT_TRUE(memory.keys == "\x1b", "ESC should be left for the program");
+    a.call(engine, 29, {1, 50}, {});
+    ASSERT_TRUE(a.nintout() == 0 && memory.keys == "\x1b", "an unchanged valuator returns nothing");
+
+    // Choice, request: other keys are ignored, 3 is choice 3.
+    memory.keys = "x3";
+    a.call(engine, 30, {1}, {});
+    ASSERT_TRUE(a.nintout() == 1 && a.intout(0) == 3, "choice 3");
+    a.call(engine, 33, {3, 2}, {});
+    memory.keys = "0";
+    a.call(engine, 30, {1}, {});
+    ASSERT_TRUE(a.nintout() == 1 && a.intout(0) == 10, "key 0 should be choice 10");
+    memory.keys = "\x1b";
+    a.call(engine, 30, {1}, {});
+    ASSERT_TRUE(a.nintout() == 0 && memory.keys == "\x1b", "a sample leaves other keys for the program");
+
+    // String, request with echo: Delete edits, Return ends.
+    memory.keys = "Hix\x7f!\r";
+    memory.console.clear();
+    a.call(engine, 31, {1, 20, 1}, {});
+    ASSERT_TRUE(a.nintout() == 3 && a.intout(0) == 'H' && a.intout(1) == 'i' && a.intout(2) == '!',
+                "string should be Hi!, " + std::to_string(a.nintout()) + " characters");
+    ASSERT_TRUE(memory.console == "Hix\b \b!", "echo: " + memory.console);
+    // Full after the longest length; the rest stays typed.
+    memory.keys = "abc";
+    a.call(engine, 31, {1, 2, 0}, {});
+    ASSERT_TRUE(a.nintout() == 2 && a.intout(1) == 'b' && memory.keys == "c", "a full string ends");
+    // Sample: what was typed, up to a key that is not text.
+    a.call(engine, 33, {4, 2}, {});
+    memory.keys = "ok\x1b";
+    a.call(engine, 31, {1, 20, 0}, {});
+    ASSERT_TRUE(a.nintout() == 2 && a.intout(0) == 'o' && memory.keys == "\x1b", "string sample");
+    PASS();
+}
+
+void test_cell_arrays()
+{
+    TEST(cell_arrays);
+    Memory memory;
+    RasterGsxDevice device;
+    GsxEngine engine(device);
+    Arrays a(memory);
+    a.call(engine, 1, {1}, {});
+    // 2 x 2 cells over the whole screen, top row first: red green / blue cyan.
+    memory.writeWord(Arrays::kContrl + 12, 2);   // cells used per row
+    memory.writeWord(Arrays::kContrl + 14, 2);   // rows
+    memory.writeWord(Arrays::kContrl + 16, 1);   // replace
+    a.call(engine, 10, {1, 2, 3, 4}, {{0, 0}, {32767, 32767}}, 2);
+    const Rgb red{255, 0, 0}, green{0, 255, 0}, blue{0, 0, 255}, cyan{0, 255, 255};
+    const std::optional<Rgb> topLeft = device.pixel({10, 10});
+    const std::optional<Rgb> topRight = device.pixel({630, 10});
+    const std::optional<Rgb> bottomLeft = device.pixel({10, 390});
+    const std::optional<Rgb> bottomRight = device.pixel({630, 390});
+    ASSERT_TRUE(topLeft == red && topRight == green, "top row should be red, green");
+    ASSERT_TRUE(bottomLeft == blue && bottomRight == cyan, "bottom row should be blue, cyan");
+    ASSERT_TRUE(device.pixel(Point{319, 199}) == red && device.pixel(Point{320, 200}) == cyan,
+                "cells should meet in the middle");
+
+    // Read it back.
+    memory.writeWord(Arrays::kContrl + 12, 2);   // rows
+    a.call(engine, 27, {}, {{0, 0}, {32767, 32767}}, 2);
+    ASSERT_TRUE(a.nintout() == 4 && a.intout(0) == 1 && a.intout(1) == 2 && a.intout(2) == 3 && a.intout(3) == 4,
+                "read back " + std::to_string(a.intout(0)) + " " + std::to_string(a.intout(1)) + " "
+                    + std::to_string(a.intout(2)) + " " + std::to_string(a.intout(3)));
+    ASSERT_TRUE(memory.readWord(Arrays::kContrl + 14) == 2 && memory.readWord(Arrays::kContrl + 16) == 2
+                    && memory.readWord(Arrays::kContrl + 18) == 0,
+                "cells used, rows and the invalid flag");
+    PASS();
+}
+
 QByteArray readGsxTest()
 {
     QFile file(kGsxTest);
@@ -328,6 +420,8 @@ int main(int argc, char** argv)
     test_fills_and_primitives();
     test_text_screen_escapes();
     test_locator_input();
+    test_other_input_devices();
+    test_cell_arrays();
     test_gengraf_loader_is_skipped();
     test_gsxtest_draws_background();
     test_gsxtest_line_and_text_tests_draw();

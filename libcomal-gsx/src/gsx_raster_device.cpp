@@ -220,6 +220,17 @@ void RasterGsxDevice::fillPolygon(const std::vector<Point>& points, const FillSt
     compose(box, nullptr, &rows, style.colour, mode, background);
 }
 
+std::optional<Rgb> RasterGsxDevice::pixel(Point position) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!image_.rect().contains(position.x, position.y)) {
+        return std::nullopt;
+    }
+    const QRgb rgb = image_.pixel(position.x, position.y);
+    return Rgb{static_cast<std::uint8_t>(qRed(rgb)), static_cast<std::uint8_t>(qGreen(rgb)),
+               static_cast<std::uint8_t>(qBlue(rgb))};
+}
+
 QFont RasterGsxDevice::font(int cellHeight) const
 {
     QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);

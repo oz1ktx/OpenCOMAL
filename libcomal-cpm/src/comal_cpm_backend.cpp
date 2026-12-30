@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -128,6 +129,7 @@ struct Z80Machine {
     std::string internalError;
     std::string consoleOutput;
     IConsoleInput* consoleInput{nullptr};
+    std::deque<std::uint8_t> unreadKeys;   // given back by a BDOS extension, read before consoleInput
     std::function<void(const std::string&)> consoleOutputSink;
     std::function<void(const BdosTraceEvent&)> bdosTrace;
     std::function<void(const BiosTraceEvent&)> biosTrace;
@@ -171,6 +173,7 @@ public:
     }
     bool consoleKeyAvailable() override { return comal::cpm::consoleKeyAvailable(machine_); }
     std::optional<std::uint8_t> consoleReadKey() override { return readConsoleKey(machine_); }
+    void consoleUnreadKey(std::uint8_t key) override { machine_.unreadKeys.push_front(key); }
     bool stopRequested() override
     {
         return machine_.exitReason != Z80ExitReason::Running
@@ -369,6 +372,11 @@ void echoInputChar(Z80Machine& machine, std::uint8_t ch)
 /// returns std::nullopt; callers just return.
 std::optional<std::uint8_t> readConsoleKey(Z80Machine& machine)
 {
+    if (!machine.unreadKeys.empty()) {
+        const std::uint8_t key = machine.unreadKeys.front();
+        machine.unreadKeys.pop_front();
+        return key;
+    }
     if (!machine.consoleInput) {
         stopMachine(machine, Z80ExitReason::InputExhausted);
         return std::nullopt;
@@ -382,7 +390,7 @@ std::optional<std::uint8_t> readConsoleKey(Z80Machine& machine)
 
 bool consoleKeyAvailable(Z80Machine& machine)
 {
-    return machine.consoleInput && machine.consoleInput->keyAvailable();
+    return !machine.unreadKeys.empty() || (machine.consoleInput && machine.consoleInput->keyAvailable());
 }
 
 std::string toUpperAscii(std::string text)

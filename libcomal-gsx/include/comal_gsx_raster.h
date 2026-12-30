@@ -29,6 +29,7 @@ public:
     void text(Point position, const std::string& text, const TextStyle& style, WriteMode mode, Rgb background) override;
     TextSize textSize(int cellHeight) const override;
     void setCursor(std::optional<Point> position) override;
+    std::optional<Rgb> pixel(Point position) const override;
 
     /// A copy of the screen, with the graphics cursor drawn over it.
     QImage frame() const;
